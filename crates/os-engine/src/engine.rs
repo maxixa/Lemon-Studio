@@ -229,11 +229,14 @@ const LATE_START_SECONDS: f64 = 0.005;
 /// started on it. A change of the shift (the main pitch, the pitch knob, automation) retunes those keys, so sounding
 /// notes follow it (spec: audio/voice-levels.md "The main pitch"). `moves`: the instrument ignores a note's tuning
 /// (`Instrument::takes_tuning`), so a plugin channel's notes start on keys moved by their pitch's whole semitones and
-/// are tuned only by what is left; their note offs go to the moved keys.
+/// are tuned only by what is left; their note offs go to the moved keys. `root_move`: an instrument that plays its
+/// tuning as pitch bend (`Instrument::tunes_by_bend`) gets keys moved by the root note alone, as FL sends a VST
+/// plugin its notes, and the bend carries the rest.
 #[derive(Debug, Clone, Copy)]
 struct InstTuning {
     shift: f32,
     moves: bool,
+    root_move: Option<i32>,
     fine: [f32; 128],
     glide: [f32; 128],
     sent: [u8; 128],
@@ -242,7 +245,7 @@ struct InstTuning {
 
 impl Default for InstTuning {
     fn default() -> Self {
-        InstTuning { shift: 0.0, moves: false, fine: [0.0; 128], glide: [0.0; 128], sent: std::array::from_fn(|k| k as u8), keys: 0 }
+        InstTuning { shift: 0.0, moves: false, root_move: None, fine: [0.0; 128], glide: [0.0; 128], sent: std::array::from_fn(|k| k as u8), keys: 0 }
     }
 }
 
@@ -346,6 +349,9 @@ struct ChannelState {
     /// never moved, `InstTuning::moves`).
     own_tuning: bool,
     instrument: Slot,
+    /// Where each extra output of the instrument goes: the port of output k + 1, the number of mixer tracks after the
+    /// channel's own it plays into, 0 for none (`Engine::set_channel_outputs`; spec: audio/multi-output.md).
+    outputs: Vec<usize>,
     /// Polyphony, mono, portamento and cut group rules for the instrument's notes (spec: audio/channel-voices.md).
     rules: notes::Rules,
     /// Trim positions (source frames) times this are positions in what the channel plays: the stretch factor when
@@ -474,6 +480,13 @@ fn stretched_frames(frames: usize, factor: f64) -> usize {
 }
 
 impl ChannelState {
+    /// The mixer track extra output `k` plays into, of `tracks`: `outputs[k]` tracks after the channel's own; `None` for
+    /// none or one past the last track (spec: audio/multi-output.md).
+    fn output_track(&self, k: usize, tracks: usize) -> Option<usize> {
+        let port = *self.outputs.get(k)?;
+        (port > 0).then_some(self.insert + port).filter(|&t| t < tracks)
+    }
+
     /// The buffer a voice plays (`Trigger::buf`).
     fn buffer(&self, buf: u16) -> Option<&Arc<Sample>> {
         match buf {
@@ -574,6 +587,11 @@ impl ChannelState {
 
     /// The channel's volume gain for volume parameter `v`: its level curve times the volume multiplier (spec:
     /// audio/voice-levels.md "Final levels": the channel's two first), 0 when the channel is off.
+    /// The level a new start of playback gives (`init.0`), from the stored switch and volume.
+    fn start_volume(&self) -> f64 {
+        if self.stored.0 { laws::channel_gain(self.init_v) * f64::from(self.init_adjust.mult) } else { 0.0 }
+    }
+
     fn vol_gain(&self, v: f64) -> f64 {
         if self.enabled { laws::channel_gain(v) * f64::from(self.adjust.mult) } else { 0.0 }
     }
@@ -1142,6 +1160,9 @@ pub struct Engine {
     /// The Tempo tapper's nudge (`set_nudge`): -1, 0 or +1, and the one the clock runs at now.
     nudge: Option<std::sync::Arc<std::sync::atomic::AtomicI8>>,
     nudged: i8,
+    /// The tempo menu's Half speed (`set_half_speed`), and whether the clock runs at half speed now.
+    half: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    halved: bool,
     /// The arrangement's time markers (song mode with clips; spec: audio/transport.md "Time markers in SONG mode").
     marks: marks::Marks,
     /// The next tick was arrived at by a start or a jump: markers on it do not act.
@@ -1183,8 +1204,10 @@ pub struct Engine {
     /// `None`: a note, which ends with a note off; the note or clip that started it, `None` for a live note), live
     /// notes waiting for the next tick (channel, key, velocity; negative = note off), this tick's events.
     inst_offs: Vec<(u64, usize, u8, Option<u32>, Option<Origin>)>,
-    /// Audio clips with fades or gain playing on instrument channels.
+    /// Audio clips with fades or gain playing on instrument channels, and a read-only channel index mirror for
+    /// multicore dispatch without aliasing active `&mut InstClip`s.
     inst_shapes: Vec<InstClip>,
+    inst_shape_channels: Vec<usize>,
     /// The name the next audio clip voice on an instrument gets (`Instrument::voice_start`).
     next_voice: u32,
     /// Live notes for instrument channels waiting for the next tick (channel, key, velocity or -1 for an end, MIDI
@@ -1201,6 +1224,7 @@ pub struct Engine {
     /// instrument (spec: audio/note-rules.md).
     inst_notes: Vec<(usize, u32, notes::Note)>,
     note_voices: Vec<notes::Voices>,
+    note_rules: Vec<notes::Rules>,
     /// Per instrument channel: the frames of the ticks its instrument missed (still busy after `BUSY_WAIT`) and the
     /// notes it missed (channel, note); both are made up when it is reached again, so it stays in time with the song.
     inst_owed: Vec<usize>,
@@ -1216,6 +1240,8 @@ pub struct Engine {
     inst_tail: u64,
     /// A hosted instrument reported sound still to come during the last tick.
     inst_active: bool,
+    /// The channels whose instruments put out extra outputs this tick (`instruments_out`), kept for its capacity.
+    extra_out: Vec<usize>,
     /// Per channel, this tick: a note of it is held or due to end (its instrument is not auto-bypassed).
     inst_held: Vec<bool>,
     /// Automation clips of the playlist and their curves (song mode).
@@ -1421,6 +1447,7 @@ impl Engine {
                     smart: ch.misc.cpu.smart_disable,
                     own_tuning: ch.kind.is_sampler(),
                     instrument: Slot::default(),
+                    outputs: Vec::new(),
                     rules: notes::Rules::new(&ch.misc, ppq),
                     from_scale,
                     realtime,
@@ -1503,7 +1530,7 @@ impl Engine {
                         slot_mix: m.slot_mix.map(mix_level),
                         slot_smart: m.slot_cpu.map(|c| c.smart_disable),
                         routes,
-                        latency: (m.latency_out, m.latency_in),
+                        latency: m.latency(),
                         input: if m.monitored() { m.audio_in } else { -1 },
                         output: m.audio_out,
                         rec: rec::Arm::of(m),
@@ -1565,7 +1592,9 @@ impl Engine {
                     start,
                     stop,
                     buf: 0,
-                    shape: n.clip.map(|fx| {
+                    // Every playlist clip has a shape (a plain one without fades or gain), so an instrument that takes
+                    // voice gains gets the channel's clip level on the clips' voices alone (`instrument_job`).
+                    shape: n.cut.map(|_| n.clip.unwrap_or(ClipFx { fade_in: (0.0, 0.0), fade_out: (0.0, 0.0), gain: 1.0 })).map(|fx| {
                         let ms = |v: f32| (f64::from(v.max(0.0)) * f64::from(rate) / 1000.0).round() as u64;
                         let total = Clock::frame_of_tick(rate, ppq, tick_tempo, n.tick + n.len) - Clock::frame_of_tick(rate, ppq, tick_tempo, n.tick);
                         ClipShape {
@@ -1720,6 +1749,8 @@ impl Engine {
             count_in_len: 0,
             nudge: None,
             nudged: 0,
+            half: None,
+            halved: false,
             run_on: None,
             marks,
             landed: true,
@@ -1747,6 +1778,7 @@ impl Engine {
             io: None,
             inst_offs: Vec::with_capacity(64),
             inst_shapes: Vec::new(),
+            inst_shape_channels: Vec::new(),
             next_voice: 0,
             inst_live: Vec::with_capacity(64),
             inst_later: Vec::new(),
@@ -1755,6 +1787,7 @@ impl Engine {
             inst_tuning: Vec::new(),
             inst_notes: Vec::with_capacity(64),
             note_voices: vec![notes::Voices::default(); project.channels.len()],
+            note_rules: Vec::with_capacity(project.channels.len()),
             inst_owed: Vec::new(),
             inst_missed: Vec::new(),
             busy_until: None,
@@ -1763,6 +1796,7 @@ impl Engine {
             key_out: Vec::new(),
             inst_tail: 0,
             inst_active: false,
+            extra_out: Vec::new(),
             inst_held: Vec::new(),
             metronome: None,
             // Accent on every numerator-th beat (spec: ui/metronome.md §4): event 17, beats per bar.
@@ -1805,6 +1839,12 @@ impl Engine {
     /// (faster) from the next tick on; the tempo itself stays. An export never nudges.
     pub fn set_nudge(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicI8>) {
         self.nudge = Some(flag);
+    }
+
+    /// The tempo menu's Half speed (spec: ui/tempo-menu.md): while `flag` is set, playback runs at half the tempo from
+    /// the next tick on; the tempo itself stays. An export never runs at half speed.
+    pub fn set_half_speed(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.half = Some(flag);
     }
 
     /// Ticks of the count-in left to render (0: none, or over).
@@ -1881,6 +1921,24 @@ impl Engine {
                 fx.ports = [main, aux];
                 self.pdc.due = true;
             }
+        }
+    }
+
+    /// Where generator channel `channel`'s instrument's extra outputs go (spec: audio/multi-output.md): `ports[k]` for
+    /// extra output `k` (the plugin's output bus `k + 2`), the number of mixer tracks after the channel's own track it
+    /// plays into, 0 for none. An output past the last track goes nowhere.
+    pub fn set_channel_outputs(&mut self, channel: usize, ports: Vec<usize>) {
+        let Some(ch) = self.channels.get_mut(channel) else { return };
+        let ports = {
+            let mut p = ports;
+            while p.last() == Some(&0) {
+                p.pop();
+            }
+            p
+        };
+        if ch.outputs != ports {
+            ch.outputs = ports;
+            self.pdc.due = true;
         }
     }
 
@@ -2093,8 +2151,9 @@ impl Engine {
             return;
         }
         self.fade_len = ((f64::from(self.rate) * PAUSE_FADE_SECONDS).round() as u32).max(1);
-        // Out from where a fade in has got to.
-        self.fade_out = self.fade_len - self.fade_in.min(self.fade_len);
+        // Out from where a fade in has got to: at least a frame, as a fade in that has not started yet is at silence
+        // and a fade out of none would be no pause at all (fuzz campaign).
+        self.fade_out = (self.fade_len - self.fade_in.min(self.fade_len)).max(1);
         self.fade_in = 0;
     }
 
@@ -2170,6 +2229,13 @@ impl Engine {
     /// `note_on` on MIDI channel `midi` (0..15): an instrument channel's plugin gets the note, and its end, on it (MIDI
     /// channel through, spec: ui/channel-rack.md §18); other channels ignore it.
     pub fn note_on_midi(&mut self, channel: usize, key: u16, velocity: u8, midi: u8) {
+        if channel >= self.channels.len() {
+            return;
+        }
+        // A live key is down or not: pressed again while down (two keyboards, or a client), it retriggers, on every
+        // channel. One release then ends it, as the instruments' note rules count one end per start (a mono channel
+        // would keep a second start listed and its voice sounding).
+        self.note_off(channel, key);
         let Some(ch) = self.channels.get(channel) else { return };
         self.tail_done = false;
         if ch.instrument.0.is_some() {
@@ -2188,7 +2254,6 @@ impl Engine {
             Some(i) => ((i + 1) as u16, 1.0),
             None => (0, laws::playback_rate(key, 0)),
         };
-        self.note_off(channel, key); // retrigger
         self.voices.push(Voice {
             channel,
             pos: 0.0,
@@ -2286,9 +2351,10 @@ impl Engine {
         self.tempo * f64::from(self.steps) / 4.0
     }
 
-    /// The tempo the clock runs the ticks at: `tick_tempo` with the nudge.
+    /// The tempo the clock runs the ticks at: `tick_tempo` with the nudge and Half speed.
     fn clock_tempo(&self) -> f64 {
-        self.tick_tempo() * (1.0 + NUDGE * f64::from(self.nudged))
+        let half = if self.halved { 0.5 } else { 1.0 };
+        self.tick_tempo() * (1.0 + NUDGE * f64::from(self.nudged)) * half
     }
 
     /// The song's end in ticks.
@@ -2662,6 +2728,18 @@ impl Engine {
         self.exporting = old.exporting;
         self.multicore.keep_gate(&old.multicore);
         self.take_mixer(old);
+    }
+
+    /// Pattern playback taken over from another pattern's engine (`continue_from`) while it plays (spec:
+    /// audio/transport.md "Switching patterns while playing"): the position goes on where it was when this pattern is
+    /// that long; past its end, at the same place in the bar it was in (`bar_start` gives where the bar holding a tick
+    /// starts, on the grid of the pattern that played), counted from this pattern's start. Sounding notes keep their
+    /// remaining length, as at a loop point.
+    pub fn pattern_switched(&mut self, bar_start: impl Fn(u64) -> u64) {
+        if self.end_tick > 0 && self.tick >= self.end_tick {
+            let to = (self.tick - bar_start(self.tick).min(self.tick)) % self.end_tick;
+            self.jump_to(to, false);
+        }
     }
 
     /// Carries on from `old` with the hosted plugins as it left them, for a stream that plays this engine's first
@@ -3090,30 +3168,78 @@ impl Engine {
     /// Takes a project edit in place (see [`LiveEdit`]), as a new engine for the edited project would have it.
     pub fn apply_edit(&mut self, edit: LiveEdit) {
         match edit {
+            // What a new start of playback puts back (`ChannelState::reset`, `MixTrack::restore`) changes with each.
             LiveEdit::ChannelVolume(c, v) => {
                 if let Some(ch) = self.channels.get_mut(c) {
                     ch.glide(Some(v), None, 0);
+                    ch.init_v = v;
+                    ch.init.0 = ch.start_volume();
                 }
             }
             LiveEdit::ChannelPan(c, p) => {
                 if let Some(ch) = self.channels.get_mut(c) {
                     ch.glide(None, Some(p), 0);
+                    ch.init.1 = p;
                 }
             }
             LiveEdit::ChannelPitch(c, cents) => {
                 if let Some(ch) = self.channels.get_mut(c) {
                     ch.init_knob = f64::from(cents);
                     ch.retune(f64::from(cents));
+                    ch.init.2 = ch.base_rate;
+                }
+            }
+            LiveEdit::ChannelEnabled(c, on) => {
+                self.switch_channel(c, on);
+                if let Some(ch) = self.channels.get_mut(c) {
+                    ch.stored.0 = on;
+                    ch.init.0 = ch.start_volume();
                 }
             }
             LiveEdit::MixerVolume(t, v) | LiveEdit::MixerPan(t, v) | LiveEdit::MixerSeparation(t, v) => {
                 if let Some(m) = self.tracks.get_mut(t) {
                     match edit {
-                        LiveEdit::MixerVolume(..) => m.vol = (v * 16000.0).round() as i32,
-                        LiveEdit::MixerPan(..) => m.pan = (v * 6400.0).round() as i32,
-                        _ => m.sep = (v * 64.0).round() as i32,
+                        LiveEdit::MixerVolume(..) => (m.vol, m.stored.vol) = ((v * 16000.0).round() as i32, (v * 16000.0).round() as i32),
+                        LiveEdit::MixerPan(..) => (m.pan, m.stored.pan) = ((v * 6400.0).round() as i32, (v * 6400.0).round() as i32),
+                        _ => (m.sep, m.stored.sep) = ((v * 64.0).round() as i32, (v * 64.0).round() as i32),
                     }
                     m.matrix = m.compute_matrix();
+                }
+            }
+            LiveEdit::MixerEnabled(t, on) => {
+                if let Some(m) = self.tracks.get_mut(t) {
+                    m.on = on;
+                    m.matrix = m.compute_matrix();
+                }
+            }
+            LiveEdit::MixerSlots(t, on) => {
+                if let Some(m) = self.tracks.get_mut(t) {
+                    m.slots_enabled = on;
+                    self.pdc.switched = true;
+                }
+            }
+            LiveEdit::SlotOn(t, k, on) => {
+                if let Some(m) = self.tracks.get_mut(t).filter(|_| k < 10) {
+                    m.set_slot_on(k, on);
+                    m.stored.slot_on[k] = on;
+                    self.pdc.switched = true;
+                }
+            }
+            LiveEdit::SlotMix(t, k, v) => {
+                if let Some(m) = self.tracks.get_mut(t).filter(|_| k < 10) {
+                    m.set_slot_mix(k, mix_level(v));
+                    m.stored.slot_mix[k] = mix_level(v);
+                }
+            }
+            LiveEdit::Send(t, d, v) => {
+                if let Some(m) = self.tracks.get_mut(t) {
+                    let gain = os_dsp::mixer::send_gain((v * 16000.0).round() as i32);
+                    if let Some(i) = m.routes.iter().position(|r| r.dest == usize::from(d)) {
+                        m.routes[i].gain = gain;
+                        if let Some(s) = m.stored.sends.get_mut(i) {
+                            *s = gain;
+                        }
+                    }
                 }
             }
         }
@@ -3246,22 +3372,28 @@ impl Engine {
                 self.held = self.fade_out == 0;
                 if self.held {
                     self.marker_paused = self.pause_at.take().or(self.marker_paused);
-                    // Held from here: the hosted instruments are let go of what they hold and ring on.
-                    self.release_instruments();
                 }
             } else {
                 self.fade_in = self.fade_in.saturating_sub(len as u32);
             }
         }
         self.instruments_out(len);
+        // Held from here: the hosted instruments are let go of what they hold and ring on. After `instruments_out`, which
+        // files the notes of this tick an instrument busy elsewhere missed: a note on among them is dropped with the
+        // others it missed, or it would reach the instrument after its note off and sound on through the pause.
+        if self.held {
+            self.release_instruments();
+        }
         for ch in &mut self.channels {
             ch.advance(len as u32);
         }
         self.tick = tick + 1;
         // A nudge pressed or let go changes the ticks after this one, as a tempo change does.
         let nudge = self.nudge.as_ref().filter(|_| !self.exporting).map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed).signum());
-        if nudge != self.nudged {
+        let halved = self.half.as_ref().filter(|_| !self.exporting).is_some_and(|h| h.load(std::sync::atomic::Ordering::Relaxed));
+        if nudge != self.nudged || halved != self.halved {
             self.nudged = nudge;
+            self.halved = halved;
             self.clock.set_tempo(self.rate, self.ppq, self.clock_tempo());
         }
         self.frame = start + len as u64;
@@ -3571,7 +3703,9 @@ impl Engine {
                     fine: t.fine,
                     long: t.end.is_some(),
                     glide: 0,
-                    levels: t.levels,
+                    // A hosted plugin gets the note on the MIDI channel of its colour group, as FL sends it (measured on
+                    // FL 12.5.1: notes of colours 1, 2, 13 and 14 reached a VST 2 plugin on those channels).
+                    levels: crate::NoteLevels { channel: t.colour & 15, ..t.levels },
                     cuts: t.cuts,
                     layer: t.via.map(|w| w.layer),
                     porta: t.porta,
@@ -3586,7 +3720,10 @@ impl Engine {
                 // choked on the song's last tick if it still sounds then ("The end of the song"), and when it is looped
                 // or the song ends otherwise, as every clip is. Notes end with a note off.
                 let inst = self.channels[t.channel].instrument.0.as_ref();
-                let ends = t.stop > 0.0 && inst.and_then(|i| i.lock().ok()).is_some_and(|i| i.voice_ends());
+                let ends = t.stop > 0.0
+                    && inst
+                        .and_then(|i| lock_busy(i, &mut self.busy_until, self.busy_wait, self.exporting))
+                        .is_some_and(|i| i.voice_ends());
                 match t.cut {
                     Some(_) if ends => {
                         let song = !self.looping && !self.live_only && self.end_tick > t.tick;
@@ -3703,9 +3840,10 @@ impl Engine {
             });
         }
         self.inst_events.sort_by_key(|e| e.off);
-        let rules: Vec<notes::Rules> = self.channels.iter().map(|c| c.rules).collect();
+        self.note_rules.clear();
+        self.note_rules.extend(self.channels.iter().map(|c| c.rules));
         self.note_voices.resize(self.channels.len(), notes::Voices::default());
-        notes::apply(&self.inst_events, &rules, &mut self.note_voices, n as u32, &mut self.inst_notes);
+        notes::apply(&self.inst_events, &self.note_rules, &mut self.note_voices, n as u32, &mut self.inst_notes);
         let held = !self.inst_offs.is_empty()
             || self.sounding.iter().any(|&(c, _, end)| end == u64::MAX && self.channels.get(c).is_some_and(|ch| ch.instrument.0.is_some()));
         if held || !self.inst_events.is_empty() {
@@ -3727,6 +3865,8 @@ impl Engine {
         if self.inst_tuning.len() < c {
             self.inst_tuning.resize(c, InstTuning::default());
         }
+        self.inst_shape_channels.clear();
+        self.inst_shape_channels.extend(self.inst_shapes.iter().map(|s| s.channel));
         let cx = InstCx {
             n,
             rate: self.rate,
@@ -3738,7 +3878,7 @@ impl Engine {
             missed: &self.inst_missed,
             midi: &self.inst_midi,
             params: &self.params,
-            shapes: multicore::Shapes::of(&mut self.inst_shapes),
+            shapes: multicore::Shapes::of(&mut self.inst_shapes, &self.inst_shape_channels),
             held: &self.inst_held,
             auto_bypass: auto_bypass::enabled(),
         };
@@ -3757,6 +3897,8 @@ impl Engine {
     /// the tick owes its notes and frames, a delay that changed works the pads out again with the next tick.
     fn instruments_out(&mut self, n: usize) {
         let mut active = false;
+        let mut extra_out = std::mem::take(&mut self.extra_out);
+        extra_out.clear();
         for (c, o) in self.multicore.instruments() {
             if !o.ran {
                 // Still busy: it misses the tick. Its notes wait and its frames are owed, so it stays in time.
@@ -3776,7 +3918,30 @@ impl Engine {
             for (x, s) in self.bus[self.channels[c].insert].iter_mut().zip(&o.buf) {
                 *x += *s;
             }
+            if !self.channels[c].outputs.is_empty() {
+                extra_out.push(c);
+            }
         }
+        // Extra outputs join the tracks after the channel's own, each padded to be as late as that track's latest
+        // path (spec: audio/multi-output.md).
+        for &c in &extra_out {
+            let tracks = self.bus.len();
+            let pads = &mut self.pdc.out_pads;
+            if pads.len() <= c {
+                pads.resize_with(c + 1, Vec::new);
+            }
+            let Some(o) = self.multicore.instrument_out_mut(c) else { continue };
+            for (k, buf) in o.extra.iter_mut().enumerate() {
+                let Some(t) = self.channels[c].output_track(k, tracks) else { continue };
+                if let Some(p) = pads[c].get_mut(k) {
+                    p.run(buf);
+                }
+                for (x, s) in self.bus[t].iter_mut().zip(buf.iter()) {
+                    *x += *s;
+                }
+            }
+        }
+        self.extra_out = extra_out;
         // The missed notes and controller messages of the instruments that ran have been sent.
         let ran = |c: usize| self.multicore.instrument_ran(c);
         self.inst_missed.retain(|m| !ran(m.0));
@@ -4360,7 +4525,7 @@ struct InstCx<'a> {
     missed: &'a [(usize, notes::Note)],
     midi: &'a [(usize, [u8; 3])],
     params: &'a param_auto::ParamAuto,
-    shapes: multicore::Shapes,
+    shapes: multicore::Shapes<'a>,
     /// Per channel: a note held or due to end (`Engine::inst_held`); the program's Auto-bypass when silent setting.
     held: &'a [bool],
     auto_bypass: bool,
@@ -4388,6 +4553,9 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
     let ch = &cx.channels[c];
     (out.ran, out.active) = (false, false);
     out.buf.clear();
+    for e in &mut out.extra {
+        e.clear();
+    }
     let Some(inst) = ch.instrument.0.as_ref() else { return };
     let Some(mut inst) = lock_busy(inst, until, cx.wait, cx.export) else {
         *owed += n;
@@ -4414,8 +4582,7 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
         && cx.params.channel_ticks(c).next().is_none()
         && cx.params.channel_span(c, 0, n).next().is_none()
         && fines.shift == ch.hosted_shift()
-        // SAFETY: only this channel's turn touches its clips.
-        && unsafe { cx.shapes.of_channel(c) }.next().is_none()
+        && !cx.shapes.has_channel(c)
         && !inst.active();
     if quiet_in && out.quiet.skip(true, Some(auto_bypass::hold_frames(auto_bypass::HOSTED_HOLD, cx.rate, out.delay))) {
         out.active = false;
@@ -4427,7 +4594,9 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
     // pitch, on top of any glide; notes keep the pitch they started with. A plugin channel's instrument that ignores a
     // tuning hears its whole semitones as moved keys instead.
     let shift = ch.hosted_shift();
-    fines.moves = !ch.own_tuning && !inst.takes_tuning();
+    let bends = !ch.own_tuning && !inst.takes_tuning() && inst.tunes_by_bend();
+    fines.moves = !ch.own_tuning && !inst.takes_tuning() && !bends;
+    fines.root_move = bends.then(|| 60 - i32::from(ch.root));
     // A changed channel pitch reaches the notes already sounding.
     if fines.shift != shift {
         fines.shift = shift;
@@ -4493,16 +4662,20 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
     let voiced = inst.voice_gains();
     // SAFETY: only this channel's turn touches its clips.
     let shapes = || unsafe { cx.shapes.of_channel(c) };
+    // A playlist clip's own level (the channel's clip level) goes on its voice with its shape, so the channel's
+    // pattern notes play at the level of a sampler's notes (measured on FL 12.5.1, "It's TV Time!": the kick and snare
+    // of two audio clip channels, played by pattern notes, null against FL at -85 dB without it).
+    let cl = ch.clip_level;
     if voiced {
         let step = crate::instrument::VOICE_GAIN_FRAMES;
         for s in shapes() {
             if s.sent.is_none() {
-                let g = s.shape.at(s.age);
+                let g = s.shape.at(s.age) * cl;
                 inst.voice_gain(0, s.voice, g);
                 s.sent = Some(g);
             }
             for off in (0..n as u32).step_by(step as usize) {
-                let g = s.shape.at(s.age + u64::from(off + step));
+                let g = s.shape.at(s.age + u64::from(off + step)) * cl;
                 if s.sent != Some(g) {
                     inst.voice_gain(off, s.voice, g);
                     s.sent = Some(g);
@@ -4511,7 +4684,14 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
         }
     }
     let (l, r) = (&mut sc.l[..n], &mut sc.r[..n]);
-    inst.process(cx.rate, l, r);
+    // Extra outputs only for a channel that sends one somewhere (spec: audio/multi-output.md).
+    let extras = ch.outputs.len();
+    if extras > 0 {
+        out.planar.resize(2 * extras * n, 0.0);
+        inst.process_extra(cx.rate, l, r, &mut out.planar[..2 * extras * n]);
+    } else {
+        inst.process(cx.rate, l, r);
+    }
     out.delay = inst.reported_delay();
     // An instrument without voice gains: the clips' shapes on its whole output. A clip that has ended keeps the channel
     // silent through its choke's tail only while no other clip of the channel plays; then the playing clips' gains
@@ -4526,23 +4706,40 @@ fn instrument_job(cx: &InstCx, lane: InstLane, sc: &mut multicore::MixScratch) {
         }
     }
     out.active = inst.active();
-    // An audio clip channel's voices are its playlist clips: their own level is on the channel's output, since a
-    // hosted sampler takes velocities only up to 128 (spec: audio/audio-clips.md "Level").
-    let cl = ch.clip_level;
-    let (gl, gr) = if own_levels { (cl, cl) } else { ch.gain_after(n as u32, f64::from(cl), layer) };
+    // An instrument without voice gains has its playlist clips' own level on the channel's output (a hosted sampler
+    // takes velocities only up to 128; spec: audio/audio-clips.md "Level"), its pattern notes with them.
+    let cl = if voiced { 1.0 } else { cl };
+    // A third-party plugin gets twice the channel's volume through the pan split, as FL's plugin wrapper gives it.
+    let wrapper = if inst.wrapper_levels() { 2.0 } else { 1.0 };
+    let (gl, gr) = if own_levels { (cl, cl) } else { ch.gain_after(n as u32, f64::from(cl) * wrapper, layer) };
     // A level that changed smooths over the tick, as a voice's does: it has arrived when the curve says so (spec:
     // audio/automation.md).
     let (sl, sr) = out.gain.replace((gl, gr)).unwrap_or((gl, gr));
-    if (sl, sr) == (gl, gr) {
-        out.buf.extend(l.iter().zip(r.iter()).flat_map(|(&a, &b)| [a * gl, b * gr]));
-    } else {
-        let (dl, dr) = ((gl - sl) / n as f32, (gr - sr) / n as f32);
-        out.buf.extend(l.iter().zip(r.iter()).enumerate().flat_map(|(f, (&a, &b))| {
-            let x = (f + 1) as f32;
-            [a * (sl + dl * x), b * (sr + dr * x)]
-        }));
+    let levels = |l: &[f32], r: &[f32], into: &mut Vec<f32>| {
+        if (sl, sr) == (gl, gr) {
+            into.extend(l.iter().zip(r.iter()).flat_map(|(&a, &b)| [a * gl, b * gr]));
+        } else {
+            let (dl, dr) = ((gl - sl) / n as f32, (gr - sr) / n as f32);
+            into.extend(l.iter().zip(r.iter()).enumerate().flat_map(|(f, (&a, &b))| {
+                let x = (f + 1) as f32;
+                [a * (sl + dl * x), b * (sr + dr * x)]
+            }));
+        }
+    };
+    levels(l, r, &mut out.buf);
+    // The extra outputs that go somewhere, with the channel's levels as its main output has them (a Lemon Studio
+    // choice: spec audio/multi-output.md §3).
+    out.extra.resize_with(out.extra.len().max(extras), Vec::new);
+    let mut loud_extra = false;
+    for (k, &port) in ch.outputs.iter().enumerate() {
+        if port == 0 {
+            continue;
+        }
+        let side = |s: usize| &out.planar[(2 * k + s) * n..(2 * k + s + 1) * n];
+        levels(side(0), side(1), &mut out.extra[k]);
+        loud_extra |= !auto_bypass::silent(&out.extra[k]);
     }
-    out.quiet.note(quiet_in && !out.active && auto_bypass::silent(&out.buf), n);
+    out.quiet.note(quiet_in && !out.active && !loud_extra && auto_bypass::silent(&out.buf), n);
     // Delay compensation: the channel waits for the latest path into its track.
     if let Some(pad) = pad.filter(|p| p.len() > 0) {
         pad.run(&mut out.buf);
@@ -4740,17 +4937,27 @@ fn send_note(inst: &mut dyn Instrument, off: u32, note: notes::Note, fines: &mut
         notes::Note::Off(key) => inst.note_off(off, fines.sent(key)),
         notes::Note::On { key, vel, start, end, fine, levels, voice } => {
             // An instrument that ignores a tuning plays the note's pitch to the nearest semitone on a moved key.
-            let sent = if fines.moves { (i32::from(key) + (fines.shift + fine).round() as i32).clamp(0, 127) as u8 } else { key };
+            let sent = match (fines.moves, fines.root_move) {
+                (true, _) => (i32::from(key) + (fines.shift + fine).round() as i32).clamp(0, 127) as u8,
+                // A plugin that bends: the root note moves the key, the bend carries the rest.
+                (false, Some(m)) => (i32::from(key) + m).clamp(0, 127) as u8,
+                (false, None) => key,
+            };
+            let k = key & 127;
+            (fines.fine[usize::from(k)], fines.glide[usize::from(k)], fines.sent[usize::from(k)]) = (fine, 0.0, sent);
+            fines.keys |= 1 << k;
+            let tuning = fines.tuning(key);
+            // A plugin that bends has the bend in place before the note starts, as FL's wrapper sends it (a plugin may
+            // take a note's pitch when it starts).
+            if fines.root_move.is_some() {
+                inst.tune(off, sent, tuning);
+            }
             // The note's own pan and mod X / Y go with it (spec: audio/voice-levels.md "The note's own levels").
             match voice {
                 Some(v) => inst.voice_start(off, sent, vel, start, end, levels, v),
                 None => inst.note_start(off, sent, vel, start, levels),
             }
-            let k = key & 127;
-            (fines.fine[usize::from(k)], fines.glide[usize::from(k)], fines.sent[usize::from(k)]) = (fine, 0.0, sent);
-            fines.keys |= 1 << k;
-            let tuning = fines.tuning(key);
-            if tuning.abs() > 1e-3 {
+            if fines.root_move.is_none() && tuning.abs() > 1e-3 {
                 inst.tune(off, sent, tuning);
             }
         }
@@ -4760,6 +4967,11 @@ fn send_note(inst: &mut dyn Instrument, off: u32, note: notes::Note, fines: &mut
         }
     }
 }
+
+/// How long the audio thread sleeps between tries for a plugin the UI thread holds. It sleeps rather than yields: a
+/// real-time thread that yields keeps the CPU, so a UI thread holding the plugin on the same core could not run until
+/// the wait ran out, and the plugin missed the tick.
+const BUSY_RETRY: Duration = Duration::from_micros(50);
 
 /// Locks a hosted plugin the UI thread also uses. While it is busy there the tick waits, until `until` (set at the
 /// tick's first wait, `wait` from then); `None` once that has passed. An export waits as long as it takes.
@@ -4777,21 +4989,32 @@ fn lock_busy<'a, T: ?Sized>(m: &'a Mutex<T>, until: &mut Option<Instant>, wait: 
         if now >= *until.get_or_insert(now + wait) {
             return None;
         }
-        std::thread::yield_now();
+        std::thread::sleep(BUSY_RETRY);
     }
 }
 
-/// A project edit a playing engine can take in place ([`Engine::apply_edit`]), so that moving a knob does not build a new
-/// engine: the channels' volume, pan and pitch knobs and the mixer tracks' volume, pan and separation, by index, as
-/// `Channel` and `MixerTrack` hold them.
+/// A project edit a playing engine can take in place ([`Engine::apply_edit`]), so that moving a knob or a switch does
+/// not build a new engine: the channels' volume, pan and pitch knobs and switch, and the mixer tracks' volume, pan,
+/// separation, switch, effects switch, slot switches and mix levels and send levels, by index, as `Channel` and
+/// `MixerTrack` hold them. Each holds when playback starts again elsewhere, as the project's own value would.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveEdit {
     ChannelVolume(usize, f64),
     ChannelPan(usize, f64),
     ChannelPitch(usize, i32),
+    ChannelEnabled(usize, bool),
     MixerVolume(usize, f64),
     MixerPan(usize, f64),
     MixerSeparation(usize, f64),
+    MixerEnabled(usize, bool),
+    /// The track's "effect slots enabled" switch.
+    MixerSlots(usize, bool),
+    /// Track, slot, switch.
+    SlotOn(usize, usize, bool),
+    /// Track, slot, mix level 0..1.
+    SlotMix(usize, usize, f64),
+    /// Track, the track number it sends to (a route both projects have), level 0..1.
+    Send(usize, u16, f64),
 }
 
 impl LiveEdit {
@@ -4806,6 +5029,35 @@ impl LiveEdit {
             LiveEdit::ChannelVolume(c, v) => channel(project, c, &mut |ch| ch.volume = v),
             LiveEdit::ChannelPan(c, p) => channel(project, c, &mut |ch| ch.pan = p),
             LiveEdit::ChannelPitch(c, cents) => channel(project, c, &mut |ch| ch.pitch_cents = cents),
+            LiveEdit::ChannelEnabled(c, on) => channel(project, c, &mut |ch| ch.enabled = on),
+            LiveEdit::MixerEnabled(t, on) => {
+                if let Some(m) = project.mixer.get_mut(t) {
+                    m.enabled = on;
+                }
+            }
+            LiveEdit::MixerSlots(t, on) => {
+                if let Some(m) = project.mixer.get_mut(t) {
+                    m.slots_enabled = on;
+                }
+            }
+            LiveEdit::SlotOn(t, k, on) => {
+                if let Some(s) = project.mixer.get_mut(t).and_then(|m| m.slot_on.get_mut(k)) {
+                    *s = on;
+                }
+            }
+            LiveEdit::SlotMix(t, k, v) => {
+                if let Some(s) = project.mixer.get_mut(t).and_then(|m| m.slot_mix.get_mut(k)) {
+                    *s = v;
+                }
+            }
+            LiveEdit::Send(t, d, v) => {
+                if let Some(m) = project.mixer.get_mut(t) {
+                    match m.send_levels.iter_mut().find(|(x, _)| *x == d) {
+                        Some(l) => l.1 = v,
+                        None => m.send_levels.push((d, v)),
+                    }
+                }
+            }
             LiveEdit::MixerVolume(t, v) => {
                 if let Some(m) = project.mixer.get_mut(t) {
                     m.volume = Some(v);
@@ -4843,6 +5095,9 @@ pub fn live_edits(sent: &mut Project, new: &Project) -> Option<Vec<LiveEdit>> {
         if a.pitch_cents != b.pitch_cents {
             edits.push(LiveEdit::ChannelPitch(c, b.pitch_cents));
         }
+        if a.enabled != b.enabled {
+            edits.push(LiveEdit::ChannelEnabled(c, b.enabled));
+        }
     }
     for (t, (a, b)) in sent.mixer.iter().zip(&new.mixer).enumerate() {
         if let (true, Some(v)) = (a.volume != b.volume, b.volume) {
@@ -4853,6 +5108,30 @@ pub fn live_edits(sent: &mut Project, new: &Project) -> Option<Vec<LiveEdit>> {
         }
         if let (true, Some(v)) = (a.stereo_separation != b.stereo_separation, b.stereo_separation) {
             edits.push(LiveEdit::MixerSeparation(t, v));
+        }
+        if a.enabled != b.enabled {
+            edits.push(LiveEdit::MixerEnabled(t, b.enabled));
+        }
+        if a.slots_enabled != b.slots_enabled {
+            edits.push(LiveEdit::MixerSlots(t, b.slots_enabled));
+        }
+        for k in 0..a.slot_on.len().min(b.slot_on.len()) {
+            if a.slot_on[k] != b.slot_on[k] {
+                edits.push(LiveEdit::SlotOn(t, k, b.slot_on[k]));
+            }
+        }
+        for k in 0..a.slot_mix.len().min(b.slot_mix.len()) {
+            if a.slot_mix[k] != b.slot_mix[k] {
+                edits.push(LiveEdit::SlotMix(t, k, b.slot_mix[k]));
+            }
+        }
+        // Levels of the routes both have; a route added or taken away is a new engine.
+        if a.routes == b.routes {
+            for &(d, v) in &b.send_levels {
+                if a.send_levels.iter().find(|(x, _)| *x == d).map(|l| l.1) != Some(v) && b.routes.contains(&d) {
+                    edits.push(LiveEdit::Send(t, d, v));
+                }
+            }
         }
     }
     if edits.is_empty() {
@@ -5284,6 +5563,52 @@ fn schedule(project: &Project, mode: PlayMode, report: &mut EngineReport) -> (Ve
 mod tests {
     // spec: audio/pattern-controls.md (note repeat and channel control points, measured in FL)
     use super::*;
+
+    /// A real-time audio thread waiting for a plugin gets it once the UI thread holding it on the same core is done,
+    /// not after the whole wait. Linux; skipped where the test may not run real-time.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_waiting_audio_thread_lets_the_holder_on_its_core_finish() {
+        use std::sync::{Arc, Barrier};
+        #[repr(C)]
+        struct Param {
+            priority: i32,
+        }
+        unsafe extern "C" {
+            fn sched_setscheduler(pid: i32, policy: i32, param: *const Param) -> i32;
+            fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
+            fn sched_getcpu() -> i32;
+        }
+        const SCHED_FIFO: i32 = 1;
+        let core = unsafe { sched_getcpu() }.clamp(0, 63) as u32;
+        let pin = move || {
+            let mask = 1u64 << core;
+            unsafe { sched_setaffinity(0, size_of::<u64>(), &mask) };
+        };
+        let m = Arc::new(Mutex::new(0u64));
+        let started = Arc::new(Barrier::new(2));
+        let (m2, started2) = (m.clone(), started.clone());
+        let ui = std::thread::spawn(move || {
+            pin();
+            let mut g = m2.lock().unwrap();
+            started2.wait();
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_micros(200) {
+                *g = std::hint::black_box(g.wrapping_add(1));
+            }
+        });
+        let audio = std::thread::spawn(move || {
+            pin();
+            let rt = unsafe { sched_setscheduler(0, SCHED_FIFO, &Param { priority: 10 }) } == 0;
+            started.wait();
+            rt.then(|| lock_busy(&m, &mut None, BUSY_WAIT, false).is_some())
+        });
+        ui.join().unwrap();
+        match audio.join().unwrap() {
+            Some(got) => assert!(got, "the audio thread gave up on a plugin held for 0.2 ms"),
+            None => eprintln!("no real-time priority here; skipped"),
+        }
+    }
     use os_model::{Channel, Note, Pattern};
 
     fn channel() -> Channel {
@@ -5303,6 +5628,7 @@ mod tests {
             sample_path: None, // plays the built-in tone
             layer_children: vec![],
             envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         }
     }
 
@@ -5564,6 +5890,49 @@ mod tests {
         assert!((frames[held] - g).abs() < 1e-6, "{} vs {g}", frames[held]);
         // (The probe holds its level for a whole process call; the next span after the note-off is silent.)
         assert_eq!(frames[(off as usize + 1024) * 2], 0.0);
+    }
+
+    /// Plays 1.0 on both sides; `wrapped`: what `Instrument::wrapper_levels` says.
+    struct Steady {
+        wrapped: bool,
+    }
+
+    impl Instrument for Steady {
+        fn note_on(&mut self, _: u32, _: u8, _: f32) {}
+        fn note_off(&mut self, _: u32, _: u8) {}
+        fn process(&mut self, _: u32, left: &mut [f32], right: &mut [f32]) {
+            left.fill(1.0);
+            right.fill(1.0);
+        }
+        fn wrapper_levels(&self) -> bool {
+            self.wrapped
+        }
+    }
+
+    // spec: audio/voice-levels.md "A plugin's output"
+    /// A third-party plugin gets the pan split of twice the channel's volume, as FL's plugin wrapper gives it (measured
+    /// on FL 12.5.1); Lemon Studio's own instruments get the pan split of the volume.
+    #[test]
+    fn a_third_party_plugin_gets_twice_the_channel_volume() {
+        let run = |wrapped: bool, pan: f64| {
+            let mut p = project(vec![long_note(0, 96, 0)], vec![]);
+            p.channels[0].kind = ChannelKind::Plugin;
+            p.channels[0].pan = pan;
+            let mut e = Engine::new(&p, &mut SampleLibrary::default(), 48000, PlayMode::Pattern(1));
+            e.set_instrument(0, Arc::new(std::sync::Mutex::new(Steady { wrapped })));
+            let mut out = vec![0.0f32; 512 * 2];
+            for _ in 0..8 {
+                e.process(&mut out);
+            }
+            (out[0], out[1])
+        };
+        let v = laws::channel_gain(0.78125) as f32;
+        let close = |(l, r): (f32, f32), want: (f32, f32)| (l - want.0).abs() < 1e-5 && (r - want.1).abs() < 1e-5;
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(close(run(true, 0.0), (2.0 * v * c, 2.0 * v * c)), "{:?}", run(true, 0.0));
+        assert!(close(run(false, 0.0), (v * c, v * c)), "{:?}", run(false, 0.0));
+        assert!(close(run(true, -1.0), (2.0 * v, 0.0)), "{:?}", run(true, -1.0));
+        assert!(close(run(false, -1.0), (v, 0.0)), "{:?}", run(false, -1.0));
     }
 
     /// Plays 1.0 on both sides and keeps the channel levels it was given; the engine applies volume and pan.
@@ -6252,7 +6621,7 @@ mod tests {
     #[test]
     fn points_set_mixer_values_and_the_tempo() {
         use os_model::target;
-        let point = |position: u32, kind: u32, value: i32| ControlPoint { position, kind, value };
+        let point = |position: u32, kind: u32, value: i32| ControlPoint { id: os_model::Id::NONE, position, kind, value };
         let mut p = project(vec![long_note(0, 384, 0)], vec![]);
         p.mixer = (0..3).map(os_model::MixerTrack::new).collect();
         p.patterns[0].controls = vec![
@@ -6783,6 +7152,63 @@ mod tests {
         assert_eq!(log.lock().unwrap().0, [(64, 5), (67, 0), (69, 3)], "the channel's low nibble");
     }
 
+    /// A pattern note reaches a hosted instrument on the MIDI channel of its colour group, as FL sends it (measured on
+    /// FL 12.5.1 with a VST 2 plugin).
+    #[test]
+    fn pattern_notes_carry_their_colour_as_the_midi_channel() {
+        #[derive(Default)]
+        struct Log(Vec<(u8, u8)>);
+        impl crate::Instrument for Log {
+            fn note_on(&mut self, _o: u32, _k: u8, _v: f32) {
+                panic!("notes start with their levels");
+            }
+            fn note_off(&mut self, _o: u32, _k: u8) {}
+            fn note_start(&mut self, _o: u32, key: u8, _v: f32, _start: f32, levels: crate::NoteLevels) {
+                self.0.push((key, levels.channel));
+            }
+            fn process(&mut self, _rate: u32, _l: &mut [f32], _r: &mut [f32]) {}
+        }
+        let mut notes = vec![Note { key: 60, ..Note::step(0, 0) }, Note { key: 62, group: 12 | Note::PORTA, ..Note::step(0, 24) }];
+        notes[0].group = 1;
+        let mut p = project(notes, vec![]);
+        p.channels[0].kind = ChannelKind::Plugin;
+        let mut e = Engine::new(&p, &mut SampleLibrary::default(), 48000, PlayMode::Pattern(1));
+        let log = Arc::new(std::sync::Mutex::new(Log::default()));
+        e.set_instrument(0, log.clone());
+        e.render_all(480);
+        assert_eq!(log.lock().unwrap().0, [(60, 1), (62, 12)]);
+    }
+
+    /// A plugin that bends gets the bend before each note starts, at the note's frame, as FL's wrapper has it in place
+    /// before its notes.
+    #[test]
+    fn a_bending_plugin_gets_the_bend_before_the_note() {
+        #[derive(Default)]
+        struct Log(Vec<&'static str>);
+        impl crate::Instrument for Log {
+            fn note_on(&mut self, _o: u32, _k: u8, _v: f32) {
+                self.0.push("on");
+            }
+            fn note_off(&mut self, _o: u32, _k: u8) {}
+            fn tune(&mut self, _o: u32, _k: u8, _s: f32) {
+                self.0.push("tune");
+            }
+            fn tunes_by_bend(&self) -> bool {
+                true
+            }
+            fn process(&mut self, _rate: u32, _l: &mut [f32], _r: &mut [f32]) {}
+        }
+        let mut p = project(vec![Note::step(0, 0), Note::step(0, 24)], vec![]);
+        p.channels[0].kind = ChannelKind::Plugin;
+        p.channels[0].pitch_cents = -80;
+        let mut e = Engine::new(&p, &mut SampleLibrary::default(), 48000, PlayMode::Pattern(1));
+        let log = Arc::new(std::sync::Mutex::new(Log::default()));
+        e.set_instrument(0, log.clone());
+        e.render_all(480);
+        let l = log.lock().unwrap().0.clone();
+        assert_eq!(&l[..4], ["tune", "on", "tune", "on"], "{l:?}");
+    }
+
     /// Records what a layer's child is given, by frame: note ons (velocity), offs, chokes and tunings (semitones); it
     /// outputs 1.0 while a note is held.
     #[derive(Default)]
@@ -6959,6 +7385,44 @@ mod tests {
         all_ended(&recs[0], "missed");
     }
 
+    /// The same for a note due on the very tick the pause's fade ends, where the instrument is let go of its notes: a
+    /// riff of back-to-back notes (a note off and the next note on every tick, as a mono or legato line plays them) on
+    /// an instrument busy through the pause. That tick's note on, missed, must not reach it after the pause's note
+    /// offs: a synth with a full sustain would hold it for as long as the playback stays paused.
+    #[test]
+    fn a_note_missed_on_the_tick_the_pause_holds_does_not_start_after_it() {
+        let riff = (0..24).map(|i| Note { channel: 1, key: 60 + (i % 2) as u16 * 2, ..long_note(i, 1, 0) }).collect();
+        let mut p = project(riff, vec![]);
+        p.channels.push(Channel { index: 1, kind: ChannelKind::Plugin, ..channel() });
+        let (mut e, recs) = recorded(&p);
+        e.busy_wait = Duration::ZERO;
+        for _ in 0..3 {
+            e.next_tick();
+        }
+        // Held elsewhere from the pause through the end of its fade.
+        let rec = recs[0].clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _g = rec.lock().unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        rx.recv().unwrap();
+        e.pause();
+        for _ in 0..10 {
+            if e.held() {
+                break;
+            }
+            e.next_tick();
+        }
+        assert!(e.held(), "held");
+        holder.join().unwrap();
+        for _ in 0..4 {
+            e.next_tick();
+        }
+        all_ended(&recs[0], "missed on the hold");
+    }
+
     /// Flag 4: one child per note in turn, from the first; flag 1: one at random, drawn from the project's generator
     /// (seeded and one output taken at the start).
     #[test]
@@ -7106,10 +7570,12 @@ mod tests {
         assert_eq!((g.records[Record::VOLUME].flags, g.records[Record::VOLUME].release_tension), (2, 0));
     }
 
-    /// Logs the keys of its notes (true: on) and its tunings; `tunes`: what `takes_tuning` says.
+    /// Logs the keys of its notes (true: on) and its tunings; `tunes`: what `takes_tuning` says, `bends`: what
+    /// `tunes_by_bend` says.
     #[derive(Default)]
     struct TuneLog {
         tunes: bool,
+        bends: bool,
         keys: Vec<(u8, bool)>,
         tuned: Vec<(u8, f32)>,
     }
@@ -7126,6 +7592,9 @@ mod tests {
         }
         fn takes_tuning(&self) -> bool {
             self.tunes
+        }
+        fn tunes_by_bend(&self) -> bool {
+            self.bends
         }
         fn process(&mut self, _rate: u32, _l: &mut [f32], _r: &mut [f32]) {}
     }
@@ -7163,6 +7632,18 @@ mod tests {
         // 9.8 semitones: 10 of them move the key, -0.2 is tuned; the note off goes to the moved key.
         let (keys, got) = run(&p, false);
         assert!(keys == [(70, true), (70, false)] && close(&got, 70, -0.2), "{keys:?} {got:?}");
+        // A plugin that plays its tuning as pitch bend: the root note (C4, 12 up) moves the key, the bend carries the
+        // knob and fine tune (-2.2), as FL's wrapper sends them.
+        let bent = |p: &Project| {
+            let mut e = Engine::new(p, &mut SampleLibrary::new(None), 48000, PlayMode::Song);
+            let log = Arc::new(std::sync::Mutex::new(TuneLog { bends: true, ..TuneLog::default() }));
+            e.set_instrument(0, log.clone());
+            e.render_all(480);
+            let l = log.lock().unwrap();
+            (l.keys.clone(), l.tuned.clone())
+        };
+        let (keys, got) = bent(&p);
+        assert!(keys == [(72, true), (72, false)] && close(&got, 72, -2.2), "{keys:?} {got:?}");
         // Whole semitones only: no tuning.
         (p.channels[0].pitch_cents, p.channels[0].misc.fine) = (0, 0);
         assert_eq!(run(&p, false), (vec![(72, true), (72, false)], vec![]), "root note C4: an octave up");
@@ -7871,6 +8352,31 @@ mod tests {
         let _ = std::fs::remove_file(&wav);
     }
 
+    // spec: audio/audio-clips.md "Level"
+    /// On a hosted sampler that takes voice gains, an audio clip channel's own level reaches its playlist clips' voices
+    /// alone: a clip plays at unity through the channel at its default volume, centred, and a pattern note of the same
+    /// channel at a sampler note's level (measured on FL 12.5.1: "It's TV Time!", whose kick and snare are pattern
+    /// notes on audio clip channels).
+    #[test]
+    fn a_pattern_note_on_an_audio_clip_channel_plays_without_the_clips_level() {
+        use os_model::{Clip, ClipSource};
+        let wav = std::env::temp_dir().join(format!("os-engine-pattern-note-level-{}.wav", std::process::id()));
+        crate::wav::write_f32_stereo(&mut std::fs::File::create(&wav).unwrap(), 48000, &vec![0.25; 2 * 96000]).unwrap();
+        let mut p = song(vec![Note { length: 96, ..Note::step(0, 0) }], vec![Clip::new(0, 96, 0, ClipSource::Channel(0)), Clip::new(384, 192, 0, ClipSource::Pattern(1))]);
+        p.channels[0].kind = ChannelKind::AudioClip;
+        p.channels[0].sample_path = Some(wav.to_string_lossy().into_owned());
+        let mut e = Engine::new(&p, &mut SampleLibrary::new(None), 48000, PlayMode::Song);
+        e.set_instrument(0, Arc::new(std::sync::Mutex::new(VoicedSampler::default())));
+        let out = e.render_all(480);
+        let at = |t: u64| crate::clock::Clock::frame_of_tick(48000, 96, 130.0, t) as usize;
+        // A voice plays 0.5 at its gain; the channel's default volume, centred, is curve(0.78125) * cos(pi / 4).
+        let channel = laws::channel_gain(10000.0 / 12800.0) * std::f64::consts::FRAC_1_SQRT_2;
+        assert!((out[2 * at(48)] - 0.5).abs() < 1e-4, "the clip at unity: {}", out[2 * at(48)]);
+        let note = (0.5 * channel) as f32;
+        assert!((out[2 * at(432)] - note).abs() < 1e-4, "the pattern note: {} vs {note}", out[2 * at(432)]);
+        let _ = std::fs::remove_file(&wav);
+    }
+
     // spec: audio/audio-clips.md "Fades and clip gain"
     /// An instrument without voice gains gets the clips' shapes on its whole output. Where the first of two overlapping
     /// clips ends, the second plays on at its own gain (the first's end no longer silences the channel for its choke's
@@ -7986,36 +8492,54 @@ mod tests {
         }
     }
 
-    /// Knobs moved while a note plays: the engine that takes them in place renders what a new engine takes over with.
+    /// Knobs and switches moved while a note plays: the engine that takes them in place renders what a new engine takes
+    /// over with, and keeps them when playback starts again from the top.
     #[test]
     fn an_edit_in_place_sounds_as_a_new_engine() {
         let wav = Sines::new("live-edit", &[(440.0, 3.0)]);
         let mut p = project(vec![long_note(0, 384 * 4, 0)], vec![]);
         p.channels[0].sample_path = wav.path();
         p.mixer = (0..3).map(os_model::MixerTrack::new).collect();
-        let mut edited = p.clone();
-        let edits = [LiveEdit::ChannelVolume(0, 0.3), LiveEdit::ChannelPan(0, -0.4), LiveEdit::ChannelPitch(0, 700), LiveEdit::MixerVolume(1, 0.5), LiveEdit::MixerPan(1, 0.25), LiveEdit::MixerSeparation(0, 0.5)];
-        for e in edits {
-            e.apply_to(&mut edited);
+        p.mixer[1].routes = vec![0, 2];
+        p.mixer[1].send_levels = vec![(0, 0.8), (2, 0.8)];
+        p.mixer[2].routes = vec![0];
+        p.channels[0].mixer_track = 1;
+        let levels = vec![LiveEdit::ChannelVolume(0, 0.3), LiveEdit::ChannelPan(0, -0.4), LiveEdit::ChannelPitch(0, 700), LiveEdit::MixerSeparation(0, 0.5), LiveEdit::MixerVolume(1, 0.5), LiveEdit::MixerPan(1, 0.25)];
+        let switches = vec![LiveEdit::MixerSlots(1, false), LiveEdit::SlotOn(1, 1, false), LiveEdit::SlotMix(1, 0, 0.4), LiveEdit::Send(1, 0, 0.6), LiveEdit::Send(1, 2, 0.3), LiveEdit::MixerEnabled(2, false)];
+        for edits in [levels, switches, vec![LiveEdit::ChannelEnabled(0, false)]] {
+            let mut edited = p.clone();
+            for e in &edits {
+                e.apply_to(&mut edited);
+            }
+            let mut sent = p.clone();
+            assert_eq!(live_edits(&mut sent, &edited).as_deref(), Some(&edits[..]), "found by comparing the projects");
+            let mut lib = SampleLibrary::new(None);
+            let (mut a, mut b) = (Engine::new(&p, &mut lib, 44100, PlayMode::Pattern(1)), Engine::new(&p, &mut lib, 44100, PlayMode::Pattern(1)));
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            a.render_ticks(96, &mut x);
+            b.render_ticks(96, &mut y);
+            assert_eq!(x, y);
+            for &e in &edits {
+                a.apply_edit(e);
+            }
+            let mut c = Engine::new(&edited, &mut lib, 44100, PlayMode::Pattern(1));
+            c.continue_from(&mut b);
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            a.render_ticks(192, &mut x);
+            c.render_ticks(192, &mut y);
+            assert_eq!(x.len(), y.len());
+            let worst = x.iter().zip(&y).map(|(m, n)| (m - n).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "{edits:?}: differ by {worst}");
+            assert!(rms(&x) > 0.001, "{edits:?}: something plays (the tick under way, at least)");
+            // Started again from the top (a seek, as a loop's wrap does), the edits hold.
+            a.seek(0);
+            c.seek(0);
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            a.render_ticks(192, &mut x);
+            c.render_ticks(192, &mut y);
+            let worst = x.iter().zip(&y).map(|(m, n)| (m - n).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "{edits:?}: after a seek, differ by {worst}");
         }
-        let mut lib = SampleLibrary::new(None);
-        let (mut a, mut b) = (Engine::new(&p, &mut lib, 44100, PlayMode::Pattern(1)), Engine::new(&p, &mut lib, 44100, PlayMode::Pattern(1)));
-        let (mut x, mut y) = (Vec::new(), Vec::new());
-        a.render_ticks(96, &mut x);
-        b.render_ticks(96, &mut y);
-        assert_eq!(x, y);
-        for e in edits {
-            a.apply_edit(e);
-        }
-        let mut c = Engine::new(&edited, &mut lib, 44100, PlayMode::Pattern(1));
-        c.continue_from(&mut b);
-        let (mut x, mut y) = (Vec::new(), Vec::new());
-        a.render_ticks(192, &mut x);
-        c.render_ticks(192, &mut y);
-        assert_eq!(x.len(), y.len());
-        let worst = x.iter().zip(&y).map(|(m, n)| (m - n).abs()).fold(0.0f32, f32::max);
-        assert!(worst < 1e-5, "differ by {worst}");
-        assert!(rms(&x) > 0.001, "something plays");
     }
 
     /// Levels alone are edits in place; anything else, or nothing at all, is a new engine.
@@ -9498,6 +10022,28 @@ mod tests {
         assert!((slow_after - plain).abs() < 2.0 && (fast_after - plain).abs() < 2.0, "{slow_after} {fast_after}");
     }
 
+    // spec: ui/tempo-menu.md "Half speed"
+    #[test]
+    fn half_speed_runs_playback_at_half_the_tempo() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut p = project(vec![Note { length: 96, ..Note::step(0, 1904) }], vec![]);
+        p.channels[0].enabled = false;
+        let mut e = Engine::new(&p, &mut SampleLibrary::new(None), 48000, PlayMode::Pattern(1));
+        let flag = std::sync::Arc::new(AtomicBool::new(true));
+        e.set_half_speed(flag.clone());
+        let mut out = vec![0.0; 2 * 48000 * 4];
+        e.process(&mut out);
+        let halved = e.tick_position();
+        // Switched off: the ticks after run at the tempo again.
+        flag.store(false, Ordering::Relaxed);
+        e.process(&mut out);
+        let after = e.tick_position() - halved;
+        // Four seconds at 130 BPM, PPQ 96: 832 ticks, half of them at half speed (the first tick runs before it takes
+        // hold).
+        assert!((halved - 416.0).abs() < 2.0, "{halved}");
+        assert!((after - 832.0).abs() < 2.0, "{after}");
+    }
+
     /// The clicks of three seconds of `p`'s pattern 1, looping, and which of them are accented.
     fn pattern_clicks(p: &Project, rate: u32) -> (Vec<(u64, f32)>, Vec<bool>) {
         let mut lib = SampleLibrary::new(None);
@@ -9900,5 +10446,95 @@ mod tests {
     fn input_numbers_are_pairs_then_single_inputs() {
         assert_eq!((0..7).map(|n| input_channels(n, 4)).collect::<Vec<_>>(), [Some((0, 1)), Some((2, 3)), Some((0, 0)), Some((1, 1)), Some((2, 2)), Some((3, 3)), None]);
         assert_eq!([input_channels(-1, 4), input_channels(0, 0), input_channels(0, 1)], [None, None, Some((0, 0))]);
+    }
+
+    /// A multi-output instrument: a constant on its main output and another on each extra one, with a delay it reports.
+    struct Outs {
+        levels: Vec<f32>,
+        delay: u32,
+    }
+
+    impl crate::Instrument for Outs {
+        fn note_on(&mut self, _offset: u32, _key: u8, _velocity: f32) {}
+        fn note_off(&mut self, _offset: u32, _key: u8) {}
+        fn process(&mut self, _rate: u32, l: &mut [f32], r: &mut [f32]) {
+            l.fill(self.levels[0]);
+            r.fill(self.levels[0]);
+        }
+        fn extra_outputs(&self) -> usize {
+            self.levels.len() - 1
+        }
+        fn process_extra(&mut self, rate: u32, l: &mut [f32], r: &mut [f32], extra: &mut [f32]) {
+            self.process(rate, l, r);
+            for (k, side) in extra.chunks_mut(l.len()).enumerate() {
+                side.fill(self.levels.get(k / 2 + 1).copied().unwrap_or(0.0));
+            }
+        }
+        fn active(&self) -> bool {
+            true
+        }
+        fn reported_delay(&self) -> u32 {
+            self.delay
+        }
+    }
+
+    fn outs_engine(channels: usize, delay: u32) -> (Engine, Vec<Arc<std::sync::Mutex<Outs>>>) {
+        let mut p = project(vec![long_note(0, 96, 0)], vec![]);
+        p.channels = (0..channels).map(|i| Channel { index: i as u16, kind: ChannelKind::Plugin, mixer_track: 1 + i as u16, ..channel() }).collect();
+        p.mixer = (0..6).map(os_model::MixerTrack::new).collect();
+        let mut lib = SampleLibrary::default();
+        let mut e = Engine::new(&p, &mut lib, 48000, PlayMode::Pattern(1));
+        e.set_looping(true);
+        let insts: Vec<_> = (0..channels).map(|i| Arc::new(std::sync::Mutex::new(Outs { levels: vec![0.25, 0.5, 0.125], delay: if i == 0 { delay } else { 0 } }))).collect();
+        for (i, inst) in insts.iter().enumerate() {
+            e.set_instrument(i, inst.clone());
+        }
+        (e, insts)
+    }
+
+    fn track_peaks(e: &mut Engine) -> Vec<f32> {
+        let mut out = vec![0.0f32; 512 * 2];
+        for _ in 0..20 {
+            e.process(&mut out);
+        }
+        let mut peaks = Vec::new();
+        e.take_track_peaks(&mut peaks);
+        peaks.iter().map(|p| p[0]).collect()
+    }
+
+    /// spec: audio/multi-output.md: an instrument's extra output with port N plays into the mixer track N after the
+    /// channel's own, with the channel's levels; one with port 0 goes nowhere, nor does one past the last track.
+    #[test]
+    fn extra_outputs_play_into_the_tracks_after_the_channels() {
+        let (mut e, _insts) = outs_engine(1, 0);
+        let alone = track_peaks(&mut e);
+        assert!(alone[1] > 0.01, "the main output on track 1: {alone:?}");
+        assert!(alone[2..].iter().all(|&p| p == 0.0), "no extra output is heard before it has a port: {alone:?}");
+
+        // Extra output 1 (bus 2) two tracks on, output 2 (bus 3) not at all.
+        e.set_channel_outputs(0, vec![2, 0]);
+        let routed = track_peaks(&mut e);
+        assert!((routed[3] / routed[1] - 2.0).abs() < 1e-3, "track 3 hears the extra output at the main output's gain: {routed:?}");
+        assert_eq!((routed[2], routed[4]), (0.0, 0.0), "{routed:?}");
+
+        // Both, one of them past the last track.
+        e.set_channel_outputs(0, vec![1, 9]);
+        let both = track_peaks(&mut e);
+        assert!((both[2] / both[1] - 2.0).abs() < 1e-3 && both[3] == 0.0, "{both:?}");
+    }
+
+    /// spec: audio/multi-output.md "Delay compensation": what the extra output plays into waits for the instrument's
+    /// delay as its own track does: another channel on that track is padded by it.
+    #[test]
+    fn extra_outputs_count_for_delay_compensation() {
+        let (mut e, _insts) = outs_engine(2, 64);
+        track_peaks(&mut e);
+        assert_eq!((e.pdc.chan_pad[0].len(), e.pdc.chan_pad[1].len()), (0, 0), "channel 1 has a track of its own");
+
+        // Channel 0's extra output plays into channel 1's track 2.
+        e.set_channel_outputs(0, vec![1]);
+        track_peaks(&mut e);
+        assert_eq!(e.pdc.chan_pad[1].len(), 64, "channel 1 waits for channel 0's delay on track 2");
+        assert_eq!(e.pdc.out_pads[0][0].len(), 0, "the extra output is the latest path into track 2");
     }
 }

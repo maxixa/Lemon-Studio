@@ -82,6 +82,15 @@ unsafe fn cstr(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
+/// A fixed-size name field's text, up to its first NUL (a field the plugin filled to the end has none).
+fn fixed_str(a: &[c_char]) -> String {
+    let bytes: Vec<u8> = a.iter().map(|&c| c as u8).take_while(|&b| b != 0).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Audio ports read per direction: a multi-output instrument may have a main port and 16 or more extra ones.
+const MAX_PORTS: u32 = 64;
+
 impl Library {
     /// Loads plugin `path`: a `.clap` file, or on macOS a `.clap` bundle (its `init` gets the bundle's path).
     pub fn load(path: &Path) -> Result<Arc<Library>, String> {
@@ -362,8 +371,8 @@ mod run_loop {
     /// Timer ids the host hands out.
     static NEXT_TIMER: AtomicU32 = AtomicU32::new(1);
 
-    unsafe fn data<'a>(host: *const clap_host) -> &'a HostData {
-        unsafe { &*((*host).host_data as *const HostData) }
+    unsafe fn data<'a>(host: *const clap_host) -> Option<&'a HostData> {
+        unsafe { crate::host_data(host) }
     }
 
     /// The plugin and its extension `id`, once it is created.
@@ -377,7 +386,7 @@ mod run_loop {
     }
 
     unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
-        let d = unsafe { data(host) };
+        let Some(d) = (unsafe { data(host) }) else { return false };
         let Some((plugin, ext)) = (unsafe { plugin_ext::<clap_plugin_timer_support>(d, CLAP_EXT_TIMER_SUPPORT) }) else { return false };
         let Some(on_timer) = (unsafe { (*ext).on_timer }) else { return false };
         if timer_id.is_null() {
@@ -394,11 +403,12 @@ mod run_loop {
     }
 
     unsafe extern "C" fn unregister_timer(host: *const clap_host, timer_id: clap_id) -> bool {
-        remove(unsafe { data(host) }, timer_id, true)
+        let Some(d) = (unsafe { data(host) }) else { return false };
+        remove(d, timer_id, true)
     }
 
     unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
-        let d = unsafe { data(host) };
+        let Some(d) = (unsafe { data(host) }) else { return false };
         let Some((plugin, ext)) = (unsafe { plugin_ext::<clap_plugin_posix_fd_support>(d, CLAP_EXT_POSIX_FD_SUPPORT) }) else { return false };
         let Some(on_fd) = (unsafe { (*ext).on_fd }) else { return false };
         // The run loop's flags are CLAP's.
@@ -411,13 +421,14 @@ mod run_loop {
     }
 
     unsafe extern "C" fn modify_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
-        let d = unsafe { data(host) };
+        let Some(d) = (unsafe { data(host) }) else { return false };
         let Ok(r) = d.run.lock() else { return false };
         r.iter().find(|e| e.0 == fd as u32 && !e.1).is_some_and(|e| runloop::modify_fd(e.2, flags))
     }
 
     unsafe extern "C" fn unregister_fd(host: *const clap_host, fd: i32) -> bool {
-        remove(unsafe { data(host) }, fd as u32, false)
+        let Some(d) = (unsafe { data(host) }) else { return false };
+        remove(d, fd as u32, false)
     }
 
     fn remove(d: &HostData, key: u32, timer: bool) -> bool {
@@ -456,13 +467,20 @@ mod run_loop {
         }
     }
 }
+pub(crate) unsafe fn host_data<'a>(host: *const clap_host) -> Option<&'a HostData> {
+    let h = unsafe { host.as_ref() }?;
+    unsafe { (h.host_data as *const HostData).as_ref() }
+}
+
 unsafe extern "C" fn host_params_rescan(host: *const clap_host, flags: u32) {
-    unsafe { (*((*host).host_data as *const HostData)).rescan.fetch_or(flags, Ordering::AcqRel) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.rescan.fetch_or(flags, Ordering::AcqRel);
     unsafe { attend(host) };
 }
 unsafe extern "C" fn host_params_clear(_host: *const clap_host, _id: u32, _flags: u32) {}
 unsafe extern "C" fn host_params_request_flush(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).flush.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.flush.store(true, Ordering::Release);
     unsafe { attend(host) };
 }
 /// The editor's requests to the host window. A resize is applied on the UI tick (`Plugin::idle`): the plugin gets its
@@ -476,7 +494,8 @@ static HOST_GUI: clap_host_gui = clap_host_gui {
 };
 unsafe extern "C" fn host_gui_hints(_host: *const clap_host) {}
 unsafe extern "C" fn host_gui_request_resize(host: *const clap_host, width: u32, height: u32) -> bool {
-    if let Ok(mut r) = unsafe { (*((*host).host_data as *const HostData)).resize.lock() } {
+    let Some(d) = (unsafe { host_data(host) }) else { return false };
+    if let Ok(mut r) = d.resize.lock() {
         *r = Some((width, height));
     }
     unsafe { attend(host) };
@@ -510,34 +529,40 @@ unsafe extern "C" fn host_is_audio_thread(_host: *const clap_host) -> bool {
     os_engine::parallel::on_audio_thread()
 }
 unsafe extern "C" fn host_voice_info_changed(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).voice_info.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.voice_info.store(true, Ordering::Release);
     unsafe { attend(host) };
 }
 /// The plugin's delay changed: read again on the UI tick, where `latency.get` may be called (spec:
 /// audio/delay-compensation.md "Lemon Studio").
 static HOST_LATENCY: clap_host_latency = clap_host_latency { changed: Some(host_latency_changed) };
 unsafe extern "C" fn host_latency_changed(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).latency.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.latency.store(true, Ordering::Release);
     unsafe { attend(host) };
 }
 unsafe extern "C" fn host_request_restart(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).restart.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.restart.store(true, Ordering::Release);
     unsafe { attend(host) };
 }
 /// Below this level a block is quiet (CLAP's CONTINUE_IF_NOT_QUIET; about -100 dB).
 const QUIET: f32 = 1e-5;
 
 unsafe extern "C" fn host_request_process(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).process.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.process.store(true, Ordering::Release);
 }
 unsafe extern "C" fn host_request_callback(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).callback.store(true, Ordering::Release) };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.callback.store(true, Ordering::Release);
     unsafe { attend(host) };
 }
 
 /// The plugin left work for the UI thread: its attention count goes up and the UI wakes.
 pub(crate) unsafe fn attend(host: *const clap_host) {
-    unsafe { (*((*host).host_data as *const HostData)).attention.raise() };
+    let Some(d) = (unsafe { host_data(host) }) else { return };
+    d.attention.raise();
     wake();
 }
 
@@ -642,6 +667,9 @@ pub struct Plugin {
     /// The render extension (offline or realtime), if the plugin has one.
     render: *const clap_plugin_render,
     offline: bool,
+    /// Linked into this program ([`Library::from_entry`]): a Lemon plugin, whose state the host frames itself
+    /// ([`Plugin::load_state`]).
+    linked: bool,
     /// The voice-info extension (the plugin's polyphony), if it has one.
     voice_info: *const clap_plugin_voice_info,
     /// The voices it plays, from the notes sent and the voice ends it reports (spec: audio/voices.md §2).
@@ -666,6 +694,8 @@ pub struct Plugin {
     /// (`Instrument::midi`, as CLAP MIDI events on note port 0).
     midi_queue: Vec<(u32, [u8; 3])>,
     midis: Vec<clap_event_midi>,
+    /// Scratch buffer holding this chunk's event sequence before merging with parameter values.
+    seq: Vec<Seq>,
     /// This chunk's events in time order (pointers into `notes` / `mods`).
     order: Vec<*const clap_event_header>,
     /// Parameter that takes a note's sample start as per-note modulation (`use_start_param`).
@@ -724,6 +754,8 @@ pub struct Plugin {
     /// extra outputs get unheard scratch (spec: audio/sidechain.md "Hosted plugins' input buses").
     aux_ins: Vec<usize>,
     aux_outs: Vec<usize>,
+    /// The names of the output ports after the main one (`extra_output_names`).
+    aux_out_names: Vec<String>,
     /// Buffers for channels the host has no audio for (a mono input's mix of both sides, channels beyond two, the
     /// other ports), the channel pointers and the port buffers of the current process call: sized at activation, so
     /// the audio thread never allocates.
@@ -735,6 +767,8 @@ pub struct Plugin {
     /// Parameter ranges in list order (id, min, max, stepped), read after init and on a rescan (values cross the
     /// hosting layer normalized).
     ranges: Vec<params::Range>,
+    /// `ranges`' places by parameter id (`params::by_id`).
+    range_of: Vec<(u32, usize)>,
     /// Host parameter changes (id, plain value) for the next process call or flush.
     param_queue: Vec<(u32, f64)>,
     /// Automation values (frame offset, id, plain value) for the next process call (`params.rs`).
@@ -780,16 +814,25 @@ const MAX_ENDS: usize = 4096;
 
 /// `clap_input_events` over the `Vec<*const clap_event_header>` behind `ctx`.
 unsafe extern "C" fn events_size(l: *const clap_input_events) -> u32 {
+    if l.is_null() || unsafe { (*l).ctx }.is_null() {
+        return 0;
+    }
     unsafe { (*((*l).ctx as *const Vec<*const clap_event_header>)).len() as u32 }
 }
 
 unsafe extern "C" fn events_get(l: *const clap_input_events, i: u32) -> *const clap_event_header {
+    if l.is_null() || unsafe { (*l).ctx }.is_null() {
+        return ptr::null();
+    }
     let v = unsafe { &*((*l).ctx as *const Vec<*const clap_event_header>) };
     v.get(i as usize).copied().unwrap_or(ptr::null())
 }
 
 /// `clap_output_events.try_push` collecting parameter events and voice ends into the `Vec<OutEv>` behind `ctx`.
 unsafe extern "C" fn push_out(l: *const clap_output_events, e: *const clap_event_header) -> bool {
+    if l.is_null() || unsafe { (*l).ctx }.is_null() {
+        return false;
+    }
     unsafe {
         let v = &mut *((*l).ctx as *mut Vec<OutEv>);
         if e.is_null() || (*e).space_id != CLAP_CORE_EVENT_SPACE_ID {
@@ -923,13 +966,23 @@ impl Plugin {
                 return Err(format!("{}: could not create {id}", lib.path.display()));
             }
             #[cfg(all(unix, not(target_os = "macos")))]
+            struct RunLoopGuard<'a>(&'a HostData);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            impl Drop for RunLoopGuard<'_> {
+                fn drop(&mut self) {
+                    run_loop::clear(self.0);
+                }
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let run_guard = RunLoopGuard(&host_data);
+            #[cfg(all(unix, not(target_os = "macos")))]
             host_data.plugin.store(plugin as *mut clap_plugin, Ordering::Release);
             if !(*plugin).init.is_some_and(|i| i(plugin)) {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                run_loop::clear(&host_data);
                 if let Some(d) = (*plugin).destroy {
                     d(plugin);
                 }
-                #[cfg(all(unix, not(target_os = "macos")))]
-                run_loop::clear(&host_data);
                 return Err(format!("{id}: init failed"));
             }
             let ext = |name: &CStr| (*plugin).get_extension.map_or(ptr::null(), |g| g(plugin, name.as_ptr()));
@@ -944,7 +997,10 @@ impl Plugin {
             let bend = (!takes_clap_notes(note_ports, plugin)).then(os_engine::TuningBend::default);
             let note_outputs = note_ports.as_ref().and_then(|n| n.count).is_some_and(|count| count(plugin, false) > 0);
             let ranges = params::read_ranges(params, plugin);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            std::mem::forget(run_guard);
             Ok(Plugin {
+                linked: lib._lib.is_none(),
                 desc,
                 plugin,
                 gui,
@@ -960,8 +1016,9 @@ impl Plugin {
                 notes: Vec::with_capacity(256),
                 mods: Vec::with_capacity(64),
                 exprs: Vec::with_capacity(64),
-                midi_queue: Vec::new(),
+                midi_queue: Vec::with_capacity(16),
                 midis: Vec::with_capacity(16),
+                seq: Vec::with_capacity(320),
                 order: Vec::with_capacity(320),
                 start_param: None,
                 end_param: None,
@@ -1004,6 +1061,7 @@ impl Plugin {
                 outs: 2,
                 aux_ins: Vec::new(),
                 aux_outs: Vec::new(),
+                aux_out_names: Vec::new(),
                 scratch: Vec::new(),
                 in_ptrs: Vec::new(),
                 out_ptrs: Vec::new(),
@@ -1016,12 +1074,13 @@ impl Plugin {
                 voice_info,
                 ledger: VoiceLedger::new(),
                 bend,
+                range_of: params::by_id(&ranges),
                 ranges,
                 param_queue: Vec::new(),
                 auto: Vec::with_capacity(params::MAX_AUTO),
                 processed: false,
                 pvals: Vec::with_capacity(params::MAX_AUTO + 64),
-                param_out: Vec::new(),
+                param_out: Vec::with_capacity(64),
                 controls: [None; 16],
                 capture: false,
                 notes_out: Vec::new(),
@@ -1086,24 +1145,29 @@ impl Plugin {
     /// The channels of the plugin's input and output ports, the main one first (main thread, inactive: ports only
     /// change then), and buffers for them. Without the audio-ports extension the plugin is taken as stereo in and out.
     fn read_ports(&mut self) {
-        let ports = |is_input: bool| -> Option<Vec<usize>> {
+        let ports = |is_input: bool| -> Option<Vec<(usize, String)>> {
             let ports = unsafe { self.audio_ports.as_ref() }?;
-            let count = unsafe { ports.count.map_or(0, |c| c(self.plugin, is_input)) }.min(16);
+            let count = unsafe { ports.count.map_or(0, |c| c(self.plugin, is_input)) }.min(MAX_PORTS);
             Some(
                 (0..count)
                     .map(|i| {
                         // SAFETY: plain data the plugin fills.
                         let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
                         let ok = unsafe { ports.get.is_some_and(|g| g(self.plugin, i, is_input, &mut info)) };
-                        if ok { (info.channel_count as usize).min(64) } else { 2 }
+                        match ok {
+                            true => ((info.channel_count as usize).min(64), fixed_str(&info.name)),
+                            false => (2, String::new()),
+                        }
                     })
                     .collect(),
             )
         };
-        let (ins, outs) = (ports(true).unwrap_or_else(|| vec![2]), ports(false).unwrap_or_else(|| vec![2]));
-        (self.ins, self.outs) = (ins.first().copied().unwrap_or(0), outs.first().copied().unwrap_or(0));
-        self.aux_ins = ins.get(1..).unwrap_or_default().to_vec();
-        self.aux_outs = outs.get(1..).unwrap_or_default().to_vec();
+        let stereo = || vec![(2, String::new())];
+        let (ins, outs) = (ports(true).unwrap_or_else(stereo), ports(false).unwrap_or_else(stereo));
+        (self.ins, self.outs) = (ins.first().map_or(0, |p| p.0), outs.first().map_or(0, |p| p.0));
+        self.aux_ins = ins.iter().skip(1).map(|p| p.0).collect();
+        self.aux_outs = outs.iter().skip(1).map(|p| p.0).collect();
+        self.aux_out_names = outs.iter().enumerate().skip(1).map(|(i, p)| if p.1.trim().is_empty() { format!("Output {}", i + 1) } else { p.1.trim().to_string() }).collect();
         let (aux_in, aux_out): (usize, usize) = (self.aux_ins.iter().sum(), self.aux_outs.iter().sum());
         self.scratch = vec![0.0; (self.ins + self.outs + aux_in + aux_out) * self.max_frames as usize];
         self.in_ptrs = Vec::with_capacity(self.ins + aux_in);
@@ -1236,7 +1300,7 @@ impl Plugin {
 
     /// (min, max) of parameter `id`.
     fn range(&self, id: u32) -> Option<(f64, f64)> {
-        self.ranges.iter().find(|r| r.0 == id).map(|&(_, lo, hi, _)| (lo, hi))
+        params::place(&self.range_of, id).map(|i| (self.ranges[i].1, self.ranges[i].2))
     }
 
     fn normalize(&self, id: u32, plain: f64) -> f64 {
@@ -1268,7 +1332,7 @@ impl Plugin {
                 if !(*self.params).get_info.is_some_and(|g| g(self.plugin, i, &mut info)) {
                     continue;
                 }
-                let n = CStr::from_ptr(info.name.as_ptr()).to_string_lossy();
+                let n = fixed_str(&info.name);
                 if n == name && info.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID != 0 {
                     self.start_param = Some(info.id);
                     return true;
@@ -1293,7 +1357,7 @@ impl Plugin {
             for i in 0..count {
                 let mut info: clap_param_info = std::mem::zeroed();
                 let found = (*self.params).get_info.is_some_and(|g| g(self.plugin, i, &mut info));
-                if found && CStr::from_ptr(info.name.as_ptr()).to_string_lossy() == name {
+                if found && fixed_str(&info.name) == name {
                     self.end_param = Some(info.id);
                     return true;
                 }
@@ -1320,10 +1384,10 @@ impl Plugin {
                     if info.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID == 0 {
                         continue;
                     }
-                    let n = CStr::from_ptr(info.name.as_ptr()).to_string_lossy();
-                    let k = if os_host::NOTE_MOD_X.contains(&&*n) {
+                    let n = fixed_str(&info.name);
+                    let k = if os_host::NOTE_MOD_X.contains(&n.as_str()) {
                         0
-                    } else if os_host::NOTE_MOD_Y.contains(&&*n) {
+                    } else if os_host::NOTE_MOD_Y.contains(&n.as_str()) {
                         1
                     } else {
                         continue;
@@ -1475,9 +1539,19 @@ impl Plugin {
             return None;
         }
         unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, size: u64) -> i64 {
+            if s.is_null() || unsafe { (*s).ctx }.is_null() {
+                return -1;
+            }
+            if size == 0 {
+                return 0;
+            }
+            if buf.is_null() {
+                return -1;
+            }
+            let Ok(len) = usize::try_from(size) else { return -1 };
             let v = unsafe { &mut *((*s).ctx as *mut Vec<u8>) };
-            v.extend_from_slice(unsafe { std::slice::from_raw_parts(buf as *const u8, size as usize) });
-            size as i64
+            v.extend_from_slice(unsafe { std::slice::from_raw_parts(buf as *const u8, len) });
+            i64::try_from(len).unwrap_or(i64::MAX)
         }
         let mut out: Vec<u8> = Vec::new();
         let stream = clap_ostream { ctx: &mut out as *mut Vec<u8> as *mut c_void, write: Some(write) };
@@ -1492,15 +1566,59 @@ impl Plugin {
         }
         struct Reader<'a>(&'a [u8], usize);
         unsafe extern "C" fn read(s: *const clap_istream, buf: *mut c_void, size: u64) -> i64 {
+            if s.is_null() || unsafe { (*s).ctx }.is_null() {
+                return -1;
+            }
+            if size == 0 {
+                return 0;
+            }
+            if buf.is_null() {
+                return -1;
+            }
             let r = unsafe { &mut *((*s).ctx as *mut Reader) };
-            let n = (size as usize).min(r.0.len() - r.1);
-            unsafe { ptr::copy_nonoverlapping(r.0.as_ptr().add(r.1), buf as *mut u8, n) };
-            r.1 += n;
+            let n = usize::try_from(size).unwrap_or(usize::MAX).min(r.0.len().saturating_sub(r.1));
+            if n > 0 {
+                unsafe { ptr::copy_nonoverlapping(r.0.as_ptr().add(r.1), buf as *mut u8, n) };
+                r.1 += n;
+            }
             n as i64
         }
+        // A Lemon plugin's state is nih-plug's JSON after an 8-byte length (`os_hostlink::state`), and nih-plug believes
+        // that length: it reserves it before reading. So the host writes the length, from the bytes it has, whatever a
+        // file or a client gave: a wrong one fails the JSON instead of asking for exabytes.
+        let framed;
+        let data = if self.linked {
+            let (_, json) = os_hostlink::state::json(data);
+            framed = [&(json.len() as u64).to_le_bytes()[..], json].concat();
+            &framed[..]
+        } else {
+            data
+        };
         let mut r = Reader(data, 0);
         let stream = clap_istream { ctx: &mut r as *mut Reader as *mut c_void, read: Some(read) };
         unsafe { (*self.state).load.is_some_and(|f| f(self.plugin, &stream)) }
+    }
+
+    /// Copies the output ports after the main one, as the chunk of `n` frames just processed left them in scratch, to
+    /// frame `at` of `extra` (`Instrument::process_extra`'s layout): a mono port on both sides, a port of more than two
+    /// channels by its first two (spec: audio/multi-output.md).
+    /// `frames` is the whole block's length (`left.len()` of `process_extra`).
+    fn take_extra(&self, extra: &mut [f32], frames: usize, at: usize, n: usize) {
+        if extra.is_empty() || frames == 0 {
+            return;
+        }
+        let max = self.max_frames as usize;
+        let mut ch = self.ins + self.outs + self.aux_ins.iter().sum::<usize>();
+        for (k, &channels) in self.aux_outs.iter().enumerate() {
+            let Some(pair) = extra.get_mut(2 * k * frames..2 * (k + 1) * frames) else { break };
+            let (l, r) = pair.split_at_mut(frames);
+            let side = |c: usize| &self.scratch[(ch + c) * max..(ch + c) * max + n];
+            if channels > 0 {
+                l[at..at + n].copy_from_slice(side(0));
+                r[at..at + n].copy_from_slice(side(if channels > 1 { 1 } else { 0 }));
+            }
+            ch += channels;
+        }
     }
 
     /// Processes `n` frames (≤ max) with the queued events whose time falls inside them.
@@ -1531,9 +1649,8 @@ impl Plugin {
         self.mods.clear();
         self.exprs.clear();
         self.midis.clear();
-        let mut rest = Vec::new();
         // Event order; a note's modulation follows its note on at the same time.
-        let mut seq: Vec<Seq> = Vec::new();
+        self.seq.clear();
         // The channel's levels first: they apply from the block's first frame, to the notes that start there too.
         // `levels_msg` holds the message's bytes while the call is made.
         self.levels_ev = None;
@@ -1551,11 +1668,12 @@ impl Plugin {
                 buffer: self.levels_msg.as_ptr(),
                 size: m.len() as u32,
             });
-            seq.push(Seq::Levels);
+            self.seq.push(Seq::Levels);
         }
         // Controller messages go before the block's notes (their frames are where the controller moved).
-        let mut later = Vec::new();
-        for &(time, data) in &self.midi_queue {
+        let mut midi_w = 0;
+        for r in 0..self.midi_queue.len() {
+            let (time, data) = self.midi_queue[r];
             if time < n {
                 self.midis.push(clap_event_midi {
                     header: clap_event_header {
@@ -1568,18 +1686,21 @@ impl Plugin {
                     port_index: 0,
                     data,
                 });
-                seq.push(Seq::Midi(self.midis.len() - 1));
+                self.seq.push(Seq::Midi(self.midis.len() - 1));
             } else {
-                later.push((time - n, data));
+                self.midi_queue[midi_w] = (time - n, data);
+                midi_w += 1;
             }
         }
-        self.midi_queue = later;
+        self.midi_queue.truncate(midi_w);
         // Sounding voices' new mod amounts (the channel's mods changed) go first.
         for (id, key, param, amount) in self.mod_resend.drain(..) {
             self.mods.push(param_mod(0, param, id, key, amount));
-            seq.push(Seq::Mod(self.mods.len() - 1));
+            self.seq.push(Seq::Mod(self.mods.len() - 1));
         }
-        for e in self.queue.drain(..) {
+        let mut q_w = 0;
+        for r in 0..self.queue.len() {
+            let e = self.queue[r];
             // A note starts on its MIDI channel (MIDI channel through); what follows on its key goes on the same one.
             if e.time < n && e.kind == Kind::On {
                 self.key_ch[usize::from(e.key & 127)] = e.levels.channel & 15;
@@ -1602,7 +1723,7 @@ impl Plugin {
                     key: i16::from(e.key),
                     value: f64::from(e.velocity),
                 });
-                seq.push(Seq::Expr(self.exprs.len() - 1));
+                self.seq.push(Seq::Expr(self.exprs.len() - 1));
             } else if e.time < n && e.kind == Kind::Gain {
                 // A named voice's gain (`use_voice_gains`): CLAP volume expression with its note id; a voice that has
                 // ended is not sent one.
@@ -1622,7 +1743,7 @@ impl Plugin {
                     key: i16::from(key),
                     value: f64::from(e.velocity).clamp(0.0, 4.0),
                 });
-                seq.push(Seq::Expr(self.exprs.len() - 1));
+                self.seq.push(Seq::Expr(self.exprs.len() - 1));
             } else if e.time < n {
                 // A note with a sample start or its own levels gets an id, so its modulation reaches only that voice;
                 // so does a voice the engine named, whose gains and choke go to it alone. Its choke takes that id.
@@ -1666,14 +1787,14 @@ impl Plugin {
                     key: i16::from(e.key),
                     velocity: f64::from(e.velocity),
                 });
-                seq.push(Seq::Note(self.notes.len() - 1));
+                self.seq.push(Seq::Note(self.notes.len() - 1));
                 if let (Some(param), true) = (self.start_param, id >= 0 && e.start > 0.0) {
                     self.mods.push(param_mod(e.time, param, id, e.key, f64::from(e.start)));
-                    seq.push(Seq::Mod(self.mods.len() - 1));
+                    self.seq.push(Seq::Mod(self.mods.len() - 1));
                 }
                 if let (Some(param), true) = (self.end_param, id >= 0 && e.end > 0.0) {
                     self.mods.push(param_mod(e.time, param, id, e.key, f64::from(e.end)));
-                    seq.push(Seq::Mod(self.mods.len() - 1));
+                    self.seq.push(Seq::Mod(self.mods.len() - 1));
                 }
                 // The note's own levels (spec: audio/voice-levels.md "The note's own levels"): its pan as the voice's
                 // pan expression, its mod X / Y plus the channel's as per-note modulation.
@@ -1695,7 +1816,7 @@ impl Plugin {
                             key: i16::from(e.key),
                             value: f64::from((pan + 1.0) * 0.5).clamp(0.0, 1.0),
                         });
-                        seq.push(Seq::Expr(self.exprs.len() - 1));
+                        self.seq.push(Seq::Expr(self.exprs.len() - 1));
                     }
                     let own = [e.levels.mod_x, e.levels.mod_y];
                     let mut sent = [0.0; 2];
@@ -1704,7 +1825,7 @@ impl Plugin {
                         sent[k] = f64::from(own[k] + self.chan_mods[k]) * span;
                         if sent[k] != 0.0 {
                             self.mods.push(param_mod(e.time, param, id, e.key, sent[k]));
-                            seq.push(Seq::Mod(self.mods.len() - 1));
+                            self.seq.push(Seq::Mod(self.mods.len() - 1));
                         }
                     }
                     if np.mods.iter().any(Option::is_some) {
@@ -1715,28 +1836,30 @@ impl Plugin {
                     }
                 }
             } else {
-                rest.push(Ev { time: e.time - n, ..e });
+                self.queue[q_w] = Ev { time: e.time - n, ..e };
+                q_w += 1;
             }
         }
-        self.queue = rest;
+        self.queue.truncate(q_w);
         // `queue` is sorted by time, so `seq` already is. Host parameter changes go first, at time 0, then automation
         // in time order; parameter values go before the notes at the same frame.
         self.fill_param_events();
         self.take_automation(n);
         // Controller messages were put first: a stable sort keeps every frame's order otherwise.
         if !self.midis.is_empty() {
+            let (seq, mods, notes, exprs, midis) = (&mut self.seq, &self.mods, &self.notes, &self.exprs, &self.midis);
             let time = |s: &Seq| match *s {
-                Seq::Mod(m) => self.mods[m].header.time,
-                Seq::Note(i) => self.notes[i].header.time,
-                Seq::Expr(x) => self.exprs[x].header.time,
-                Seq::Midi(m) => self.midis[m].header.time,
+                Seq::Mod(m) => mods[m].header.time,
+                Seq::Note(i) => notes[i].header.time,
+                Seq::Expr(x) => exprs[x].header.time,
+                Seq::Midi(m) => midis[m].header.time,
                 Seq::Levels => 0,
             };
             seq.sort_by_key(time);
         }
         self.order.clear();
         let mut pi = 0;
-        for &s in &seq {
+        for &s in &self.seq {
             let h = match s {
                 Seq::Mod(m) => &self.mods[m].header as *const clap_event_header,
                 Seq::Note(i) => &self.notes[i].header as *const clap_event_header,
@@ -1856,7 +1979,9 @@ impl Plugin {
             right.copy_from_slice(left);
         }
         // CONTINUE / TAIL: the plugin says it is still going; CONTINUE_IF_NOT_QUIET: while its output is not silent.
-        let loud = left.iter().chain(right.iter()).any(|v| v.abs() > QUIET);
+        // Sound on an extra output port counts too (a drum's own output).
+        let extra = (aux_out_at..aux_out_at + self.aux_outs.iter().sum::<usize>()).any(|c| self.scratch[c * max..c * max + frames].iter().any(|v| v.abs() > QUIET));
+        let loud = extra || left.iter().chain(right.iter()).any(|v| v.abs() > QUIET);
         self.sounding = status == CLAP_PROCESS_CONTINUE || status == CLAP_PROCESS_TAIL || (status == CLAP_PROCESS_CONTINUE_IF_NOT_QUIET && loud);
         self.steady += i64::from(n);
         // Voices: the ends it reported, none once it sleeps, released voices ringing out (spec: audio/voices.md §2).
@@ -1971,9 +2096,9 @@ impl os_host::Plugin for Plugin {
             let f = info.flags;
             Some(os_host::ParamInfo {
                 id: info.id,
-                name: CStr::from_ptr(info.name.as_ptr()).to_string_lossy().into_owned(),
+                name: fixed_str(&info.name),
                 unit: String::new(),
-                group: CStr::from_ptr(info.module.as_ptr()).to_string_lossy().into_owned(),
+                group: fixed_str(&info.module),
                 min: lo,
                 max: hi,
                 default: if hi > lo { ((info.default_value - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 },
@@ -2006,7 +2131,7 @@ impl os_host::Plugin for Plugin {
         let mut buf = [0 as c_char; 128];
         let plain = self.plain(id, value);
         let ok = unsafe { (*self.params).value_to_text.is_some_and(|f| f(self.plugin, id, plain, buf.as_mut_ptr(), buf.len() as u32)) };
-        ok.then(|| unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+        ok.then(|| fixed_str(&buf))
     }
 
     fn set_param(&mut self, id: u32, value: f64) -> bool {
@@ -2034,20 +2159,27 @@ impl os_host::Plugin for Plugin {
         self.note_outputs
     }
 
+    fn extra_output_names(&self) -> Vec<String> {
+        self.aux_out_names.clone()
+    }
+
     fn take_automation_requests(&mut self) -> Vec<u32> {
         self.automation_requests()
     }
 
     fn take_param_events(&mut self) -> Vec<os_host::ParamEvent> {
-        let raw = std::mem::take(&mut self.param_out);
-        raw.into_iter()
-            .filter_map(|e| match e {
-                OutEv::Begin(id) => Some(os_host::ParamEvent::Begin(id)),
-                OutEv::Value(id, v) => Some(os_host::ParamEvent::Value(id, self.normalize(id, v))),
-                OutEv::End(id) => Some(os_host::ParamEvent::End(id)),
-                OutEv::NoteEnd(..) | OutEv::Bend(..) | OutEv::Fine(..) | OutEv::Note(..) => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        for i in 0..self.param_out.len() {
+            let ev = match self.param_out[i] {
+                OutEv::Begin(id) => os_host::ParamEvent::Begin(id),
+                OutEv::Value(id, v) => os_host::ParamEvent::Value(id, self.normalize(id, v)),
+                OutEv::End(id) => os_host::ParamEvent::End(id),
+                OutEv::NoteEnd(..) | OutEv::Bend(..) | OutEv::Fine(..) | OutEv::Note(..) => continue,
+            };
+            out.push(ev);
+        }
+        self.param_out.clear();
+        out
     }
 
     fn attention(&self) -> Option<Arc<os_host::Attention>> {
@@ -2168,6 +2300,10 @@ impl os_engine::Instrument for Plugin {
         }
     }
 
+    fn tunes_by_bend(&self) -> bool {
+        self.bend.is_some()
+    }
+
     /// The engine applies the channel's volume and pan to the output (false), unless the plugin takes them
     /// (`use_channel_levels`, true); the channel's mod X / Y join each note's in its modulation, and sounding voices
     /// are sent their new amounts (spec: audio/voice-levels.md "Changes while a note sounds").
@@ -2208,8 +2344,24 @@ impl os_engine::Instrument for Plugin {
     }
 
     fn process(&mut self, rate: u32, left: &mut [f32], right: &mut [f32]) {
+        self.render(rate, left, right, &mut []);
+    }
+
+    fn extra_outputs(&self) -> usize {
+        self.aux_outs.len()
+    }
+
+    fn process_extra(&mut self, rate: u32, left: &mut [f32], right: &mut [f32], extra: &mut [f32]) {
+        self.render(rate, left, right, extra);
+    }
+}
+
+impl Plugin {
+    /// An instrument's block (`Instrument::process_extra`): `extra` receives the output ports after the main one.
+    fn render(&mut self, rate: u32, left: &mut [f32], right: &mut [f32], extra: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
+        extra.fill(0.0);
         if self.rate != rate {
             // Activation is a main-thread call: ask the UI to do it and stay silent until then.
             if debug() && self.wanted_rate.load(Ordering::Acquire) != rate {
@@ -2242,6 +2394,7 @@ impl os_engine::Instrument for Plugin {
             self.chunk_song = song.map(|s| s.advanced(at as u64, rate));
             let (l, r) = (&mut left[at..at + n], &mut right[at..at + n]);
             self.process_chunk(l, r);
+            self.take_extra(extra, left.len(), at, n);
             at += n;
         }
         if debug() {
@@ -2379,18 +2532,20 @@ impl Drop for Plugin {
     fn drop(&mut self) {
         self.close_editor();
         self.deactivate();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        run_loop::clear(&self.host_data);
         unsafe {
             if let Some(d) = (*self.plugin).destroy {
                 d(self.plugin);
             }
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        run_loop::clear(&self.host_data);
     }
 }
 
 #[cfg(test)]
 mod mono_mock;
+#[cfg(test)]
+mod multi_mock;
 #[cfg(all(test, unix, not(target_os = "macos")))]
 mod timer_mock;
 #[cfg(test)]
@@ -2484,6 +2639,37 @@ mod tests {
         assert_eq!((p.ins, p.outs), (2, 2));
     }
 
+    /// A second output port is the plugin's first extra output, by its port's name: `process` leaves it out, and
+    /// `process_extra` gives it after the main output, left then right, across a block boundary (spec:
+    /// audio/multi-output.md §2).
+    #[test]
+    fn a_second_output_port_is_an_extra_output() {
+        use crate::multi_mock::ENTRY;
+        use os_engine::Instrument as _;
+        let entry = &ENTRY as *const _ as *const std::ffi::c_void;
+        let lib = unsafe { Library::from_entry(entry, Path::new("Multi Test.clap")) }.expect("mock");
+        let mut p = Plugin::new(&lib, &lib.plugins[0].id).unwrap();
+        assert!(os_host::Plugin::activate(&mut p, 48000));
+        assert_eq!(p.extra_outputs(), 1);
+        assert_eq!(os_host::Plugin::extra_output_names(&p), ["Snare"]);
+        let n = MAX_FRAMES as usize + 904;
+        // An idle instrument sleeps (`asleep`): a note wakes it.
+        p.note_on(0, 60, 1.0);
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        p.process(48000, &mut l, &mut r);
+        let bad: Vec<(usize, f32, f32)> = l.iter().zip(&r).enumerate().filter(|(_, (a, b))| (*a - 0.25).abs() > 1e-6 || (*b - 0.25).abs() > 1e-6).map(|(i, (a, b))| (i, *a, *b)).take(5).collect();
+        assert!(bad.is_empty(), "{bad:?} of {n}");
+        let (mut l, mut r, mut extra) = (vec![0.0f32; n], vec![0.0f32; n], vec![9.0f32; 2 * n]);
+        p.process_extra(48000, &mut l, &mut r, &mut extra);
+        assert!(l.iter().chain(&r).all(|v| (v - 0.25).abs() < 1e-6));
+        assert!(extra[..n].iter().all(|&v| v == 0.5), "left");
+        assert!(extra[n..].iter().all(|&v| v == -0.5), "right");
+        // More room than outputs: the rest is silence.
+        let mut extra = vec![9.0f32; 4 * 64];
+        p.process_extra(48000, &mut l[..64], &mut r[..64], &mut extra);
+        assert!(extra[128..].iter().all(|&v| v == 0.0));
+    }
+
     /// A plugin with ports besides its main ones (Lemon Limiter's sidechain input) gets a buffer for every port, as
     /// CLAP requires: given only the main input, nih-plug read a second buffer past the list and crashed.
     #[test]
@@ -2524,6 +2710,23 @@ mod tests {
         let entry = &lemon_parametric_eq_2::LINKED_CLAP_ENTRY as *const _ as *const std::ffi::c_void;
         let lib = unsafe { Library::from_entry(entry, Path::new("Lemon Parametric EQ.clap")) }.expect("linked EQ");
         os_host::Library::create(lib.clone() as Arc<dyn os_host::Library>, &lib.plugins[0].id).unwrap()
+    }
+
+    /// A Lemon plugin's state is framed by the host: a length that lies (a file's or a client's) is refused instead of
+    /// being reserved, and its JSON loads with or without the length before it.
+    #[test]
+    fn a_linked_plugins_state_length_is_the_hosts() {
+        let eq = lemon_eq();
+        let mut p = eq.lock().unwrap();
+        let saved = p.save_state().expect("a state");
+        let (prefixed, json) = os_hostlink::state::json(&saved);
+        assert!(prefixed);
+        let mut lying = u64::MAX.to_le_bytes().to_vec();
+        lying.extend_from_slice(json);
+        assert!(!p.load_state(&lying));
+        assert!(!p.load_state(&[43, 83, 189, 186, 181, 152, 1, 19, 105]));
+        assert!(p.load_state(&saved));
+        assert!(p.load_state(json));
     }
 
     /// MIDI channel through (spec: ui/channel-rack.md §18): a note on goes on its MIDI channel, and its key's note off
@@ -2891,6 +3094,7 @@ mod tests {
             index: 0, kind: ChannelKind::Automation, name: None, plugin: None, color: None, enabled: true, volume: 1.0,
             pan: -1.0, pitch_cents: 0, mixer_track: 0, sample_path: None, layer_children: vec![], envelopes: Default::default(),
             rack: Default::default(), plugin_state: None, misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         };
         // Main level from 0 (-18 dB) to 1 (+18 dB) over 4 beats (120 BPM: 2 s).
         let auto = Automation {
@@ -3015,6 +3219,7 @@ mod tests {
             index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
             enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
             layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         };
         let note = os_model::Note { length: 24, ..os_model::Note::step(0, 0) };
         let project = os_model::Project {
@@ -3049,6 +3254,7 @@ mod tests {
             index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
             enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
             layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         };
         let note = os_model::Note { length: 24, ..os_model::Note::step(0, 0) };
         let project = os_model::Project {
@@ -3096,6 +3302,7 @@ mod tests {
             index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
             enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
             layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         };
         let project = os_model::Project { ppq: 96, tempo: Some(130.0), channels: vec![ch], ..Default::default() };
         let mut lib = os_engine::SampleLibrary::default();
@@ -3149,6 +3356,7 @@ mod tests {
             index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
             enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
             layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+            lemon_icon: None,
         };
         let project = os_model::Project { ppq: 96, tempo: Some(130.0), channels: vec![ch], ..Default::default() };
         let mut lib = os_engine::SampleLibrary::default();
@@ -3292,6 +3500,7 @@ mod tests {
             index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
             enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
             layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc, sound: Default::default(),
+            lemon_icon: None,
         };
         let project = os_model::Project { ppq: 96, tempo: Some(130.0), channels: vec![ch], ..Default::default() };
         let mut slib = os_engine::SampleLibrary::default();
@@ -3529,6 +3738,7 @@ mod tests {
                 index: 0, kind: os_model::ChannelKind::AudioClip, name: None, plugin: None, plugin_state: None, color: None,
                 enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: Some(wav.to_string_lossy().into_owned()),
                 layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+                lemon_icon: None,
             };
             let arrangement = os_model::Arrangement { clips, tracks: (1..=4).map(os_model::PlaylistTrack::new).collect(), ..Default::default() };
             let project = os_model::Project { ppq: 96, tempo: Some(130.0), channels: vec![ch], arrangements: vec![arrangement], auto_crossfades: Some(true), ..Default::default() };
@@ -3549,5 +3759,33 @@ mod tests {
         // The render goes on to the first quiet tick after the song: the second clip's voice has closed by then.
         assert!(both.len() > at(576) && both[both.len() - 100..].iter().all(|v| v.abs() < 1e-6), "silent after the second clip");
         let _ = std::fs::remove_file(&wav);
+    }
+
+    /// Fixed-size plugin string buffers without NUL terminators and null callback pointers are handled safely.
+    #[test]
+    fn fixed_str_and_null_callbacks_are_safe() {
+        let full = [b'A' as c_char; 8];
+        assert_eq!(fixed_str(&full), "AAAAAAAA");
+        let nul = [b'B' as c_char, b'C' as c_char, 0, b'X' as c_char];
+        assert_eq!(fixed_str(&nul), "BC");
+        unsafe {
+            assert_eq!(events_size(ptr::null()), 0);
+            assert!(events_get(ptr::null(), 0).is_null());
+            assert!(!push_out(ptr::null(), ptr::null()));
+            let empty_in = clap_input_events { ctx: ptr::null_mut(), size: Some(events_size), get: Some(events_get) };
+            let empty_out = clap_output_events { ctx: ptr::null_mut(), try_push: Some(push_out) };
+            assert_eq!(events_size(&empty_in), 0);
+            assert!(events_get(&empty_in, 0).is_null());
+            assert!(!push_out(&empty_out, ptr::null()));
+            host_params_rescan(ptr::null(), 0);
+            host_params_request_flush(ptr::null());
+            assert!(!host_gui_request_resize(ptr::null(), 100, 100));
+            host_voice_info_changed(ptr::null());
+            host_latency_changed(ptr::null());
+            host_request_restart(ptr::null());
+            host_request_process(ptr::null());
+            host_request_callback(ptr::null());
+            attend(ptr::null());
+        }
     }
 }

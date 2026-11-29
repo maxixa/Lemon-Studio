@@ -221,6 +221,14 @@ fn host_objects_follow_the_interfaces() {
         assert_eq!((n, &buf[..2]), (2, &b"ef"[..]));
         s.get().tell(&mut pos);
         assert_eq!(pos, 6);
+        // Overflowing seek, negative counts, null buffers, and writes past the stream cap return errors.
+        assert_eq!(s.get().seek(i64::MAX, 1, &mut pos), vst3_sys::base::kInvalidArgument);
+        assert_eq!(s.get().read(std::ptr::null_mut(), 4, &mut n), vst3_sys::base::kInvalidArgument);
+        assert_eq!(s.get().write(std::ptr::null(), 4, &mut n), vst3_sys::base::kInvalidArgument);
+        assert_eq!(s.get().read(std::ptr::null_mut(), 0, &mut n), vst3_sys::base::kResultOk);
+        assert_eq!(s.get().write(std::ptr::null(), 0, &mut n), vst3_sys::base::kResultOk);
+        assert_eq!(s.get().seek(i64::MAX, 0, &mut pos), vst3_sys::base::kResultOk);
+        assert_eq!(s.get().write(b"x".as_ptr() as *const c_void, 1, &mut n), vst3_sys::base::kInvalidArgument);
     }
     let pc = ParamChanges::create();
     pc.get().add(3, 0, 0.1);
@@ -328,6 +336,7 @@ fn engine_plays_a_pattern() {
         index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
         enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
         layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc: Default::default(), sound: Default::default(),
+        lemon_icon: None,
     };
     let note = os_model::Note { length: 24, ..os_model::Note::step(0, 0) };
     let project = os_model::Project {
@@ -363,6 +372,7 @@ fn mono_portamento_glides_through_the_tuning_expression() {
         index: 0, kind: os_model::ChannelKind::Plugin, name: None, plugin: Some("Lemon Sampler".into()), plugin_state: None, color: None,
         enabled: true, volume: 0.78125, pan: 0.0, pitch_cents: 0, mixer_track: 0, sample_path: None,
         layer_children: vec![], envelopes: Default::default(), rack: Default::default(), misc, sound: Default::default(),
+        lemon_icon: None,
     };
     let project = os_model::Project { ppq: 96, tempo: Some(130.0), channels: vec![ch], ..Default::default() };
     let mut lib = os_engine::SampleLibrary::default();
