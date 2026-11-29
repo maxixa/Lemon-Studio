@@ -3086,7 +3086,6 @@ dependencies = [
  "chrono",
  "citrus",
  "crossbeam-queue",
- "flacenc",
  "jpeg-decoder",
  "lemon-3x-osc",
  "lemon-balance",
