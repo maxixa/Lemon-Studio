@@ -56,7 +56,7 @@ impl App {
     }
 
     /// `step_edit_up` with the note's release velocity and when it arrived, when it has them.
-    pub fn step_edit_up_with(&mut self, src: Src, release: Option<u8>, at: Option<std::time::Instant>) {
+    pub fn step_edit_up_with(&mut self, src: Src, release: Option<u8>, at: Option<web_time::Instant>) {
         self.record_up_with(src, release, at);
         let Some(keys) = self.step_chord.up(src) else { return };
         if self.step_edit_live() && !keys.is_empty() {

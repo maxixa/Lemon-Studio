@@ -402,7 +402,7 @@ impl Cables {
             self.acc = 0.0;
             return None;
         }
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let before = self.bounds();
         self.acc = (self.acc + dt.min(MAX_DT)).min(MAX_DT);
         let tu = &self.tuning;

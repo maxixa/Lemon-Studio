@@ -10,7 +10,7 @@
 // spec: ui/midi-settings.md
 
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::midi_cfg::{self as cfg, CurveOf};
 use crate::midi_in::{Ev, Msg};

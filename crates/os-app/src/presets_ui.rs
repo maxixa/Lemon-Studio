@@ -321,7 +321,7 @@ pub fn dropped(app: &mut App, path: &Path) -> Option<String> {
     if let Some(i) = app.state.session.plugins.available.iter().position(|a| same(&a.desc)) {
         crate::plugin_menu::add_generator(app, i, None);
         let row = app.state.session.project.channels.len() - 1;
-        app.state.session.plugins.preset_waits.push((row, path.to_path_buf(), std::time::Instant::now()));
+        app.state.session.plugins.preset_waits.push((row, path.to_path_buf(), web_time::Instant::now()));
         return Some(format!("Loading {name} in a new channel"));
     }
     if let Some(i) = app.state.session.plugins.effects.iter().position(|a| same(&a.desc)) {
@@ -329,7 +329,7 @@ pub fn dropped(app: &mut App, path: &Path) -> Option<String> {
         let slot = slot.or_else(|| app.state.session.project.mixer.iter().find(|m| m.index == t).and_then(|m| m.slots.iter().position(Option::is_none)).map(|k| k as u8));
         let Some(k) = slot else { return Some("Every slot of this track is in use".into()) };
         crate::plugin_menu::add_effect(app, i, Some(k));
-        app.state.session.plugins.preset_waits.push((crate::plugins::fx_key(t, k), path.to_path_buf(), std::time::Instant::now()));
+        app.state.session.plugins.preset_waits.push((crate::plugins::fx_key(t, k), path.to_path_buf(), web_time::Instant::now()));
         return Some(format!("Loading {name} in a new effect"));
     }
     let plugin = std::fs::read(path).ok().and_then(|b| decode(&b).map(|(h, _)| h.plugin)).filter(|p| !p.is_empty());

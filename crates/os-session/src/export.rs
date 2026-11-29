@@ -317,7 +317,7 @@ pub fn write(job: &Job, rate: u32, mix: Vec<f32>, tracks: Vec<Vec<f32>>, song: u
                 continue;
             }
             if !made {
-                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                os_paths::vfs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 made = true;
             }
             let audio = shape(o, audio, song, rate, out_rate);
@@ -519,7 +519,7 @@ fn encode(o: &Options, f: usize, path: &Path, audio: &[f32], rate: u32, meta: &M
         }
         _ => ogg_bytes(audio, ch, rate, o.ogg_kbps).map_err(err)?,
     };
-    std::fs::write(path, bytes).map_err(|e| err(e.to_string()))
+    os_paths::vfs::write_file(path, &bytes).map_err(|e| err(e.to_string()))
 }
 
 /// A WAV file: PCM at 16 or 24 bits (dithered when `dither`), IEEE float at 32; with `cue `, `LIST`/`adtl`, `smpl` and
@@ -709,7 +709,26 @@ fn mp3_bytes(audio: &[f32], ch: u16, rate: u32, kbps: u32, gapless: bool) -> Res
 }
 
 /// An Ogg Vorbis file at an average `kbps`.
-#[cfg(not(feature = "export-ogg"))]
+#[cfg(all(not(feature = "export-ogg"), target_arch = "wasm32"))]
+fn ogg_bytes(audio: &[f32], ch: u16, rate: u32, kbps: u32) -> Result<Vec<u8>, String> {
+    use oxideav_vorbis::oggfile::{encode_pcm_to_ogg, StreamEncoderConfig};
+    let chans = usize::from(ch);
+    if chans == 0 || rate == 0 {
+        return Err("OGG: no rate".into());
+    }
+    let frames = audio.len() / chans;
+    let planar: Vec<Vec<f32>> = if frames == 0 {
+        vec![vec![0.0; 64]; chans]
+    } else {
+        (0..chans).map(|c| audio.iter().skip(c).step_by(chans).copied().collect()).collect()
+    };
+    let mut cfg = StreamEncoderConfig::new(rate, ch as u8);
+    cfg.quality = ((kbps as f32 - 64.0) / 256.0 * 0.95).clamp(0.0, 0.95);
+    cfg.coupling = chans >= 2;
+    encode_pcm_to_ogg(&planar, &cfg).map_err(|e| format!("OGG: {e}"))
+}
+
+#[cfg(all(not(feature = "export-ogg"), not(target_arch = "wasm32")))]
 fn ogg_bytes(_audio: &[f32], _ch: u16, _rate: u32, _kbps: u32) -> Result<Vec<u8>, String> {
     Err("Ogg Vorbis is not in this build".into())
 }

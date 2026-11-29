@@ -8,7 +8,8 @@
 // spec: ui/remote-control.md
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::knob_id::KnobId;
 use crate::typein::Target;

@@ -114,7 +114,7 @@ impl Shared {
 /// "Sending slices to Lemon Slicer"). The error names the path (once: the decoder's own error starts with it) and why.
 pub fn file_state(path: &str, mut st: State) -> Result<(State, Arc<Sample>), String> {
     let s = os_engine::sample::load_shared(Path::new(path)).map_err(|e| e.to_string())?;
-    let info = std::fs::read(path).map(|b| slicing::wav_info(&b)).unwrap_or_default();
+    let info = os_paths::vfs::read_file(path).map(|b| slicing::wav_info(&b)).unwrap_or_default();
     st.set_path(path);
     let (gb, gt) = slicing::guess_tempo(s.frames(), s.rate);
     let (beats, bpm) = match (info.beats, info.bpm) {
@@ -285,6 +285,7 @@ impl ClapPlugin for LemonSlicer {
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Sampler, ClapFeature::Stereo];
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonSlicer {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioSlicr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Sampler];

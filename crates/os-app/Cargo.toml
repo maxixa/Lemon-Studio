@@ -64,6 +64,7 @@ stock-soundfont = ["os-session/stock-soundfont", "dep:lemon-soundfont"]
 test-util = ["os-session/test-util"]
 
 [dependencies]
+web-time.workspace = true
 os-session = { path = "../os-session", default-features = false }
 os-model.workspace = true
 os-dsp.workspace = true
@@ -74,8 +75,6 @@ os-theme = { path = "../os-theme" }
 os-ui = { path = "../os-ui" }
 os-clap = { path = "../os-clap" }
 os-host.workspace = true
-os-vst3.workspace = true
-os-vst2.workspace = true
 os-paths.workspace = true
 os-smf.workspace = true
 lemon-sampler = { path = "../../plugins/lemon-sampler", features = ["linked", "editor"] }
@@ -118,8 +117,6 @@ serde = { version = "1", features = ["derive"] }
 # Export encoders (`export::encode`): FLAC (pure Rust), MP3 (LAME, built from source) and Ogg Vorbis (libvorbis, built
 # from source).
 flacenc = "0.5"
-mp3lame-encoder = "0.3"
-vorbis_rs = "0.5"
 zip = { version = "9.1.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
@@ -135,3 +132,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 libc = "0.2"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSGeometry", "NSObjCRuntime", "NSString", "NSURL", "objc2-core-foundation"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSApplication", "NSColor", "NSCursor", "NSEvent", "NSCell", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSPasteboard", "NSResponder", "NSScreen", "NSTrackingArea", "NSView", "NSWindow"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+os-vst3.workspace = true
+os-vst2.workspace = true
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }

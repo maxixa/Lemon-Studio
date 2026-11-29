@@ -23,7 +23,7 @@ const PREVIEW_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Play {
     pub path: String,
-    pub since: std::time::Instant,
+    pub since: web_time::Instant,
     /// Seconds it sounds: the file's length, at most the cut-off.
     pub secs: f32,
     /// The file's length in seconds (the waveform's width).
@@ -32,7 +32,7 @@ pub struct Play {
 
 impl Play {
     /// Seconds played at `now`, while it still sounds.
-    pub fn at(&self, now: std::time::Instant) -> Option<f32> {
+    pub fn at(&self, now: web_time::Instant) -> Option<f32> {
         let t = now.saturating_duration_since(self.since).as_secs_f32();
         (t < self.secs).then_some(t)
     }
@@ -142,7 +142,7 @@ impl App {
     }
 
     /// While a preview sounds, the waveform panel repaints for its cursor; when it ends the cursor goes (§7b).
-    pub(crate) fn browser_play_tick(&mut self, now: std::time::Instant) {
+    pub(crate) fn browser_play_tick(&mut self, now: web_time::Instant) {
         let Some(p) = &self.state.browser_play else { return };
         if p.at(now).is_none() {
             self.state.browser_play = None;
@@ -501,7 +501,7 @@ impl App {
     }
 
     /// A hovered row's scrolling label (spec §9): repainted whenever its offset moves; the scroll ends with the hover.
-    pub fn marquee_tick(&mut self, now: std::time::Instant) {
+    pub fn marquee_tick(&mut self, now: web_time::Instant) {
         let hovered = self.state.show_browser && matches!(self.hover, Some(Action::BrowserRow(_)));
         let m = self.state.browser_marquee.get_mut();
         let Some(mq) = m.as_ref() else { return };
@@ -887,7 +887,7 @@ fn parse_opts(text: &str) -> std::collections::HashSet<&'static str> {
 
 /// The options kept from the last run (tests: the defaults).
 pub fn load_opts() -> std::collections::HashSet<&'static str> {
-    parse_opts(&width_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default())
+    parse_opts(&width_file().and_then(|p| os_paths::vfs::read_to_string(p).ok()).unwrap_or_default())
 }
 
 /// `browser.txt` with `key=` set to `v`, its other lines kept.
@@ -900,10 +900,10 @@ fn with_value(text: &str, key: &str, v: &str) -> String {
 fn save_value(key: &str, v: &str) {
     let Some(p) = width_file() else { return };
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = os_paths::vfs::create_dir_all(d);
     }
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let _ = std::fs::write(p, with_value(&old, key, v));
+    let old = os_paths::vfs::read_to_string(&p).unwrap_or_default();
+    let _ = os_paths::vfs::write_file(p, with_value(&old, key, v).as_bytes());
 }
 
 /// Keeps the options for the next run.
@@ -914,7 +914,7 @@ fn save_opts(opts: &std::collections::HashSet<&'static str>) {
 
 /// The browser's width kept from the last run (spec §9; tests: the default).
 pub fn load_width() -> f32 {
-    width_file().and_then(|p| std::fs::read_to_string(p).ok()).map_or(crate::views::BROWSER_W, |t| parse_width(&t))
+    width_file().and_then(|p| os_paths::vfs::read_to_string(p).ok()).map_or(crate::views::BROWSER_W, |t| parse_width(&t))
 }
 
 /// Keeps the browser's width for the next run.
@@ -954,15 +954,15 @@ fn favs_text(favs: &[Fav]) -> String {
 
 /// The favorite files kept from the last run.
 pub fn load_favs() -> Vec<Fav> {
-    favs_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_favs(&t)).unwrap_or_default()
+    favs_file().and_then(|p| os_paths::vfs::read_to_string(p).ok()).map(|t| parse_favs(&t)).unwrap_or_default()
 }
 
 fn save_favs(favs: &[Fav]) {
     let Some(p) = favs_file() else { return };
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = os_paths::vfs::create_dir_all(d);
     }
-    let _ = std::fs::write(p, favs_text(favs));
+    let _ = os_paths::vfs::write_file(p, favs_text(favs).as_bytes());
 }
 
 /// The folders the index reads (spec §11): the dropped folders and the project's data folder.
@@ -982,7 +982,7 @@ fn folders_file() -> Option<std::path::PathBuf> {
 }
 
 fn read_folders() -> Vec<(std::path::PathBuf, String)> {
-    let Some(text) = folders_file().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
+    let Some(text) = folders_file().and_then(|p| os_paths::vfs::read_to_string(p).ok()) else { return Vec::new() };
     crate::search_folders::parse_file(&text)
 }
 
@@ -999,9 +999,9 @@ pub fn load_names() -> std::collections::BTreeMap<std::path::PathBuf, String> {
 pub fn save_folders(s: &crate::app::State) {
     let Some(p) = folders_file() else { return };
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = os_paths::vfs::create_dir_all(d);
     }
-    let _ = std::fs::write(p, crate::search_folders::file_text(&s.browser_folders, &s.browser_names));
+    let _ = os_paths::vfs::write_file(p, crate::search_folders::file_text(&s.browser_folders, &s.browser_names).as_bytes());
 }
 
 /// The menu bar's ways into the browser (spec: ui/browser-commands.md).
@@ -1089,6 +1089,8 @@ const FILE_MANAGER: [&str; 2] = ["Open in Explorer", "Show in Explorer"];
 const FILE_MANAGER: [&str; 2] = ["Open in Finder", "Show in Finder"];
 #[cfg(all(unix, not(target_os = "macos")))]
 const FILE_MANAGER: [&str; 2] = ["Open in file manager", "Show in file manager"];
+#[cfg(target_arch = "wasm32")]
+const FILE_MANAGER: [&str; 2] = ["Open folder", "Show folder"];
 
 /// A row's menu (spec §8): Open / Close for a node, what the row's kind offers, the file manager for a disk entry, then
 /// the structure commands every row has.

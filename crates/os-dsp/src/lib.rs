@@ -30,6 +30,12 @@ pub mod mixer;
 pub mod num;
 pub mod pitch;
 pub mod resample;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod stretch;
+#[cfg(target_arch = "wasm32")]
+#[path = "stretch_wasm.rs"]
+pub mod stretch;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stretch_wasm;
 pub mod tone;
 pub mod transients;

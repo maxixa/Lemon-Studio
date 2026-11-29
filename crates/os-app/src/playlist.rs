@@ -811,11 +811,11 @@ pub struct PlaylistState {
     /// Track row pitch (vertical zoom: Alt+wheel; saved in the project's playlist view).
     pub row_h: f32,
     /// Last header click (track, time) for double-click rename.
-    pub last_header: Option<(u16, std::time::Instant)>,
+    pub last_header: Option<(u16, web_time::Instant)>,
     /// Last left click on an audio clip (clip, time): a second one soon after opens its sampler.
-    pub last_clip: Option<(usize, std::time::Instant)>,
+    pub last_clip: Option<(usize, web_time::Instant)>,
     /// Last left click in the ruler: a second one soon after clears the time selection.
-    pub last_ruler: Option<std::time::Instant>,
+    pub last_ruler: Option<web_time::Instant>,
     /// Performance mode's progress displays on the zone's clips and in the track headers, and whether Ctrl+click
     /// triggers a +Scene instead of a Scene (spec: ui/performance-mode.md §3, §3a).
     pub perf_clip_progress: bool,
@@ -2265,7 +2265,7 @@ fn edit_sample(app: &mut App, row: usize) -> Option<String> {
     let file = std::path::PathBuf::from(crate::plugins::resolve_sample(&app.state.session.settings, &path));
     let name = file.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     // A WAV keeps its own sample format; other files are decoded as the engine plays them.
-    let sample = match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| tesla::wav::read(&b)) {
+    let sample = match os_paths::vfs::read_file(&file).map_err(|e| e.to_string()).and_then(|b| tesla::wav::read(&b)) {
         Ok(s) => s,
         Err(_) => match os_engine::sample::load(&file) {
             Ok(s) => tesla::sample::Sample::from_channels(s.rate, vec![s.left, s.right], tesla::sample::Format::Float32),
@@ -2563,6 +2563,9 @@ pub fn handle_hint(c: &Clip, h: Handle) -> String {
 
 /// Edge of a clip under x: -1 left, 1 right, 0 body.
 fn edge(r: Rect, x: f32) -> i32 {
+    #[cfg(target_arch = "wasm32")]
+    let z = if crate::app::touch_input() { 16.0f32.min(r.w / 3.5) } else { EDGE.min(r.w / 4.0) };
+    #[cfg(not(target_arch = "wasm32"))]
     let z = EDGE.min(r.w / 4.0);
     if x <= r.x + z {
         -1
@@ -2682,7 +2685,11 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
                     return;
                 }
             }
-            if edge(g.clip_rect(&c), x) == 0 && curve_dist(&s.session, &g, ci, x, y).is_some_and(|d| d <= 6.0) {
+            #[cfg(target_arch = "wasm32")]
+            let curve_rad = if crate::app::touch_input() { 12.0 } else { 6.0 };
+            #[cfg(not(target_arch = "wasm32"))]
+            let curve_rad = 6.0;
+            if edge(g.clip_rect(&c), x) == 0 && curve_dist(&s.session, &g, ci, x, y).is_some_and(|d| d <= curve_rad) {
                 // Left-click on the curve adds a point (owner); FL's right-click adds one too.
                 auto_begin(s, ch, ARRANGER_EDIT);
                 let beat = beat_at(&s.session, &g, &c, x);
@@ -2859,6 +2866,9 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
                 group.retain(|&j| j != i);
                 group.insert(0, i);
                 let r = g.clip_rect(&c);
+                #[cfg(target_arch = "wasm32")]
+                let e = if s.mobile_resize_lock { 1 } else { edge(r, x) };
+                #[cfg(not(target_arch = "wasm32"))]
                 let e = edge(r, x);
                 if app.shift && e == 0 {
                     // Shift+drag copies: the copies move, the originals stay.
@@ -2903,6 +2913,45 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
                 }
             }
         },
+    }
+    app.invalidate();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn mobile_sel_op(app: &mut App, op: &str) {
+    let s = &mut app.state;
+    let sel = s.playlist.sel.clone();
+    if sel.is_empty() {
+        return;
+    }
+    match op {
+        "len_inc" | "len_dec" => {
+            let step = snap_unit(s, s.playlist_bar_w).max(1);
+            let d: i64 = if op == "len_inc" { i64::from(step) } else { -i64::from(step) };
+            arr_edit(s, ARRANGER_EDIT, |s| {
+                let arr = arr_mut(&mut s.session);
+                for &i in &sel {
+                    if let Some(c) = arr.clips.get_mut(i) {
+                        c.length = (i64::from(c.length) + d).max(i64::from(step)) as u32;
+                    }
+                }
+            });
+        }
+        "unique" => {
+            if sel.len() == 1 {
+                let i = sel[0];
+                if clips(&s.session).get(i).is_some_and(|c| source_kind(&s.session, c.source) == PickKind::Audio) {
+                    s.message = make_unique_audio(s, i);
+                    app.invalidate();
+                    return;
+                }
+            }
+            let made = make_unique(s, &sel);
+            if made.is_empty() {
+                s.message = Some("Make unique: select a pattern or audio clip".into());
+            }
+        }
+        _ => {}
     }
     app.invalidate();
 }
@@ -5227,7 +5276,13 @@ pub fn point_near(s: &crate::session::Session, g: &PGeom, ci: usize, x: f32, y: 
         .iter()
         .enumerate()
         .map(|(i, p)| (i, (point_x(s, g, c, p.beat) - x).hypot(value_y(body, p.value) - y)))
-        .filter(|&(_, d)| d <= 8.0)
+        .filter(|&(_, d)| {
+            #[cfg(target_arch = "wasm32")]
+            let rad = if crate::app::touch_input() { 16.0 } else { 8.0 };
+            #[cfg(not(target_arch = "wasm32"))]
+            let rad = 8.0;
+            d <= rad
+        })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }
@@ -5246,7 +5301,13 @@ pub fn handle_near(s: &crate::session::Session, g: &PGeom, ci: usize, x: f32, y:
         let mid = (p.beat + q.beat) / 2.0;
         let hx = point_x(s, g, c, mid);
         let hy = value_y(body, a.value_at(mid).unwrap_or(0.0));
-        (hx - x).hypot(hy - y) <= 6.0 && (point_x(s, g, c, q.beat) - point_x(s, g, c, p.beat)) > 16.0
+        {
+            #[cfg(target_arch = "wasm32")]
+            let rad = if crate::app::touch_input() { 14.0 } else { 6.0 };
+            #[cfg(not(target_arch = "wasm32"))]
+            let rad = 6.0;
+            (hx - x).hypot(hy - y) <= rad && (point_x(s, g, c, q.beat) - point_x(s, g, c, p.beat)) > 16.0
+        }
     })
 }
 

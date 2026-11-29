@@ -6,7 +6,8 @@
 
 #![allow(unused_imports)]
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use crate::app::{App, State};
 use crate::knobs::KnobId;
 use crate::playlist::{Cmd, PItem};

@@ -425,7 +425,7 @@ pub struct State {
     pub events: Vec<FrameEvent>,
     pub drag: Option<(Knob, f32, f32)>,
     /// When the wheel last turned a strip knob or box: after a pause its run ends (`FrameEvent::RunEnd`).
-    wheel_at: Option<std::time::Instant>,
+    wheel_at: Option<web_time::Instant>,
     /// Title-bar move in progress: cursor and window position (screen px) at the press. Done by hand: the system's
     /// move loop (HTCAPTION) blocks the UI thread, which would freeze all drawing while a window moves.
     pub moving: Option<(i32, i32, i32, i32)>,
@@ -1259,7 +1259,7 @@ impl State {
     }
 
     /// A wheel notch over a strip control at `now`: after a pause (`history::WHEEL_PAUSE`) the run before ends.
-    fn wheel_pause(&mut self, now: std::time::Instant) {
+    fn wheel_pause(&mut self, now: web_time::Instant) {
         if self.wheel_at.is_some_and(|t| now.duration_since(t) >= crate::history::WHEEL_PAUSE) {
             self.events.push(FrameEvent::RunEnd);
         }

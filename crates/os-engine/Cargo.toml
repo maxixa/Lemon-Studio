@@ -9,6 +9,8 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+os-paths.workspace = true
+web-time.workspace = true
 os-model.workspace = true
 os-dsp.workspace = true
 miniz_oxide = "0.8"

@@ -170,7 +170,7 @@ impl App {
             return self.tell(crate::dialog::Kind::Warning, TITLE, crate::dialog::spans(&[&text]));
         }
         let dir = folder(s);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
+        if let Err(e) = os_paths::vfs::create_dir_all(&dir) {
             self.state.message = Some(format!("Render failed: {}: {e}", dir.display()));
             return self.invalidate();
         }
@@ -209,7 +209,7 @@ impl App {
 
     /// The render mode's Export (§1): the form's choices for the current pattern into its folder, then the channel.
     pub fn render_pattern_with(&mut self, f: &crate::export_form::ExportForm) {
-        if let Err(e) = std::fs::create_dir_all(&f.folder) {
+        if let Err(e) = os_paths::vfs::create_dir_all(&f.folder) {
             self.state.message = Some(format!("Render failed: {}: {e}", f.folder.display()));
             return self.invalidate();
         }
@@ -325,7 +325,7 @@ mod tests {
 
     /// Runs the render the command started, as the app's tick follows an export.
     fn finish(app: &mut App) {
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while app.state.session.export.is_some() {
             assert!(t0.elapsed().as_secs() < 60, "the render did not finish");
             app.export_tick();

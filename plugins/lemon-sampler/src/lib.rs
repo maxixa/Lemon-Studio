@@ -187,6 +187,13 @@ pub fn source_bits(path: &Path) -> u32 {
 /// reading its audio. **(Lemon Studio)** Loops are read from WAV files only (not yet from a WavPack file's wrapper).
 pub fn source_info(path: &Path) -> (u32, fx::Source) {
     let mut src = fx::Source::default();
+    #[cfg(target_arch = "wasm32")]
+    let data = os_paths::vfs::read(path);
+    #[cfg(target_arch = "wasm32")]
+    let Ok(mut f) = data.as_ref().map(|d| std::io::Cursor::new(d.as_slice())).ok_or(()) else {
+        return (16, src);
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let Ok(mut f) = std::fs::File::open(path) else {
         return (16, src);
     };
@@ -348,7 +355,7 @@ impl Shared {
         let p = Path::new(path);
         let (bits, source) = source_info(p);
         let layout = stream::Layout::of(p);
-        let on_disk = layout.as_ref().is_some_and(|l| self.streams(params, &source, l).is_some());
+        let on_disk = !cfg!(target_arch = "wasm32") && layout.as_ref().is_some_and(|l| self.streams(params, &source, l).is_some());
         let s = if on_disk { None } else { Some(os_engine::sample::load_shared(p).map_err(|e| e.to_string())?) };
         self.bits.store(bits, Ordering::Release);
         self.set_file(s, path, source, layout, params);
@@ -894,6 +901,7 @@ impl ClapPlugin for LemonSampler {
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Sampler, ClapFeature::Stereo];
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonSampler {
     const VST3_CLASS_ID: [u8; 16] = *b"OpenStudioSamplr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Sampler];
@@ -1100,7 +1108,11 @@ mod tests {
     // Keep on disk (spec: plugins/lemon-sampler.md "Keep on disk (Lemon Studio)")
 
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::Instant;
+    #[cfg(target_arch = "wasm32")]
+    use web_time::Instant;
 
     /// A fresh directory for a test's files.
     fn test_dir(tag: &str) -> PathBuf {

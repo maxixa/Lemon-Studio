@@ -10,7 +10,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use os_host::Format;
 
@@ -205,6 +206,7 @@ pub fn start(prefs: &db::Prefs, old: Cache, mode: Mode) -> Sweep {
         dirs.retain(|d| d.kind == db::DirKind::Added);
         native.clear();
     }
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::Builder::new()
         .name("plugin scan".into())
         .spawn(move || {
@@ -221,6 +223,11 @@ pub fn start(prefs: &db::Prefs, old: Cache, mode: Mode) -> Sweep {
             os_host::wake();
         })
         .expect("plugin scan thread");
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dirs, rescan_errors, native, mode);
+        let _ = tx.send(Msg::Done(forget_now_loadable(old)));
+    }
     Sweep { rx }
 }
 

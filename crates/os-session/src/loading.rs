@@ -56,6 +56,7 @@ impl Loading {
         let queue = Arc::new(Mutex::new(files.iter().rev().map(PathBuf::from).collect::<Vec<_>>()));
         let (tx, rx) = channel();
         let workers = workers(st, files.len());
+        #[cfg(not(target_arch = "wasm32"))]
         for _ in 0..workers {
             let (queue, tx) = (queue.clone(), tx.clone());
             std::thread::spawn(move || loop {
@@ -67,6 +68,17 @@ impl Loading {
                 }
                 os_clap::wake();
             });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = workers;
+        #[cfg(target_arch = "wasm32")]
+        loop {
+            let Some(path) = queue.lock().ok().and_then(|mut q| q.pop()) else { break };
+            let s = os_engine::sample::load_shared(&path).ok();
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            if tx.send((name, s)).is_err() {
+                break;
+            }
         }
         let plugins = project.channels.iter().filter(|c| c.kind == os_model::ChannelKind::Plugin).count()
             + project.mixer.iter().map(|m| m.slots.iter().flatten().count()).sum::<usize>();
@@ -166,7 +178,7 @@ pub fn tick(ses: &mut crate::session::Session, scanning: bool) -> Option<bool> {
         sync_samplers(ses, None);
         return None;
     };
-    let deadline = std::time::Instant::now() + HOST_BUDGET;
+    let deadline = web_time::Instant::now() + HOST_BUDGET;
     // Then the plugin channels and mixer effects, under the same budget, then the samplers' played samples.
     if decoded && sync_samplers(ses, Some(deadline)) && host_plugins(ses, deadline, scanning) && ses.loading.as_mut().is_some_and(|l| l.builds_done()) {
         ses.loading = None;
@@ -180,7 +192,7 @@ pub fn tick(ses: &mut crate::session::Session, scanning: bool) -> Option<bool> {
 /// a channel without an instance gets one, started from the channel's sample and envelopes. Without Lemon Sampler
 /// (plugin not found) sampler channels keep the engine's own sample playback.
 /// With a `deadline` it stops after the instance that passes it; returns whether every sampler row is done.
-pub fn sync_samplers(ses: &mut crate::session::Session, deadline: Option<std::time::Instant>) -> bool {
+pub fn sync_samplers(ses: &mut crate::session::Session, deadline: Option<web_time::Instant>) -> bool {
     let Some(index) = ses.plugins.index_of(crate::plugins::LEMON_SAMPLER) else { return true };
     let mut added = false;
     let mut done = true;
@@ -189,7 +201,7 @@ pub fn sync_samplers(ses: &mut crate::session::Session, deadline: Option<std::ti
         if !ch.kind.is_sampler() || ses.hosted_rows.contains(&row) || ses.plugins.sampler_failed.contains(&row) {
             continue;
         }
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        if deadline.is_some_and(|d| web_time::Instant::now() >= d) {
             done = false;
             break;
         }
@@ -224,7 +236,7 @@ pub fn sync_samplers(ses: &mut crate::session::Session, deadline: Option<std::ti
 /// Starts the opened project's plugin channels and mixer effects until `deadline` (`project_plugins::sync_wrapped`
 /// and the other hosts stop after the instance that passes it): true when none is left to start. `scanning`: a plugin
 /// scan is running (`project_plugins::host_native`).
-fn host_plugins(ses: &mut crate::session::Session, deadline: std::time::Instant, scanning: bool) -> bool {
+fn host_plugins(ses: &mut crate::session::Session, deadline: web_time::Instant, scanning: bool) -> bool {
     ses.plugins.host_deadline = Some(deadline);
     ses.plugins.host_more = false;
     crate::project_plugins::sync_effects(ses);

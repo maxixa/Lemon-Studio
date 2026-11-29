@@ -611,8 +611,18 @@ fn hover_is_visible(a: &Action) -> bool {
     )
 }
 
+#[cfg(target_arch = "wasm32")]
+#[path = "wasm_mobile.rs"]
+mod wasm_mobile;
+#[cfg(target_arch = "wasm32")]
+pub use wasm_mobile::{MobileCtx, MobilePad, TextEditState, set_touch_input, touch_input};
+
 /// Pixels from a note's right end that grab the end for resizing (spec: ui/piano-roll.md §8).
 fn resize_zone(note_w: f32) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    if touch_input() {
+        return (note_w * 0.36).clamp(4.0, 18.0);
+    }
     (note_w / 3.0).clamp(2.0, 8.0)
 }
 
@@ -970,7 +980,7 @@ pub enum Drag {
     /// The song position slider's handle (`dx` = grab offset from its centre), or the button held on its track (the
     /// next step is due at `next`) (spec: ui/song-position-slider.md §3).
     SongPos { dx: f32 },
-    SongPosHold { next: std::time::Instant },
+    SongPosHold { next: web_time::Instant },
     /// The piano roll's grid / event panel splitter: `dy` = grab offset from the band's top, `top` = the grid's top,
     /// `h` = the height the grid and the panel share.
     PianoSplit { dy: f32, top: f32, h: f32 },
@@ -1001,6 +1011,8 @@ pub enum Drag {
     TimeSel { t0: u32 },
     /// Painting the event panel (note property or channel control points).
     Velocity { last_x: f32, last_y: f32 },
+    #[cfg(target_arch = "wasm32")]
+    VelocityLine { x0: f32, y0: f32, orig_notes: Vec<(usize, u8)> },
     /// Right-drag in a channel lane deletes its points (a Lemon Studio choice, spec §7b).
     ControlErase { last_x: f32 },
     Knob { id: crate::knobs::KnobId, y0: f32, v0: f32 },
@@ -1125,6 +1137,10 @@ pub struct State {
     /// The empty workspace took the last click: no window has the focus (Ctrl+F12 closes them all,
     /// spec: ui/close-windows.md §2).
     pub no_focus: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub mobile_resize_lock: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub mobile_vel_line: bool,
     pub show_browser: bool,
     pub rack_pos: (f32, f32),
     pub rack_size: (f32, f32),
@@ -1191,7 +1207,7 @@ pub struct State {
     /// Width of the docked browser incl. its splitter, as dragged (`views::browser_w` keeps it in range), kept between
     /// runs, and the last press on the splitter, for its double click (spec: ui/browser.md §9).
     pub browser_w: f32,
-    pub browser_split_click: Option<std::time::Instant>,
+    pub browser_split_click: Option<web_time::Instant>,
     /// The hovered row whose label is scrolling, as last painted (spec: ui/browser.md §9).
     pub browser_marquee: std::cell::RefCell<Option<views::browser::Marquee>>,
     /// The browser's sample preview while it sounds, for the waveform panel's cursor and button (spec: ui/browser.md
@@ -1440,7 +1456,7 @@ pub struct App {
     /// The notes the Playback tool's line holds sounding: (rack row, key, velocity).
     scrub_notes: Vec<(usize, u16, u8)>,
     /// When the mixer's cables were last stepped (`None` while they are still).
-    cables_at: Option<std::time::Instant>,
+    cables_at: Option<web_time::Instant>,
     /// Velocity of the next key the mouse sounds (a keyboard click sets it from the click's x; back to the default
     /// after use).
     key_velocity: u8,
@@ -1448,13 +1464,13 @@ pub struct App {
     /// Step edit's chord being collected from the typing keyboard and MIDI notes (`crate::step_edit`).
     pub step_chord: crate::step_edit::Chord,
     /// Last title-bar press (window, time, position), for double-click maximize / restore.
-    pub title_click: Option<(Win, std::time::Instant, (f32, f32))>,
+    pub title_click: Option<(Win, web_time::Instant, (f32, f32))>,
     /// Last channel-rack press (action, time), for double clicks on slots and mixer boxes (§8, §12).
-    rack_click: Option<(Action, std::time::Instant)>,
+    rack_click: Option<(Action, web_time::Instant)>,
     /// When the wheel last turned (`wheel_pause`).
-    wheel_at: Option<std::time::Instant>,
+    wheel_at: Option<web_time::Instant>,
     /// Last press on the CPU panel, for its double click (the Plugin performance monitor).
-    cpu_click: Option<std::time::Instant>,
+    cpu_click: Option<web_time::Instant>,
     pub hint: Cow<'static, str>,
     pub mouse: (f32, f32),
     pub drag: Option<Drag>,
@@ -1470,6 +1486,18 @@ pub struct App {
     pub updates: crate::update::Updates,
     /// Wheel movement in an open menu short of a whole notch (trackpads).
     menu_notch: f32,
+    #[cfg(target_arch = "wasm32")]
+    drag_fine: Option<(f32, f32, f32)>,
+    #[cfg(target_arch = "wasm32")]
+    last_ctrl_tap: Option<(Action, web_time::Instant, (f32, f32))>,
+    #[cfg(target_arch = "wasm32")]
+    step_swipe: Option<(usize, u32, f32, f32, f32, bool)>,
+    #[cfg(target_arch = "wasm32")]
+    mobile_held: Vec<(u8, usize, u16)>,
+    #[cfg(target_arch = "wasm32")]
+    mobile_focus: bool,
+    #[cfg(target_arch = "wasm32")]
+    mobile_multi_sel: bool,
     /// Alt+wheel movement over the playlist short of a whole notch (`App::wheel_act`).
     row_notch: f32,
     /// A Shift+press grabbed piano-roll notes: the drag's first move picks up copies of them (`App::pick_up_notes`).
@@ -1497,7 +1525,7 @@ pub struct App {
     /// The right button is held (`App::tool_wheel`).
     pub right_down: bool,
     /// The piano roll's last right press on a ghost note: its channel's rack row, and when (`App::ghost_double`).
-    ghost_right: Option<(usize, std::time::Instant)>,
+    ghost_right: Option<(usize, web_time::Instant)>,
     /// The right Shift key is held (the playlist's quick slice, ui/playlist.md §3).
     pub rshift: bool,
     /// The key now passed to [`App::key`] is an auto-repeat of a held key (spec: ui/piano-keys.md §4 rule 1).
@@ -1526,7 +1554,7 @@ pub struct App {
     pub sweep: Option<crate::plugin_scan::Sweep>,
     pub scan_queued: Option<crate::plugin_db::Mode>,
     /// When the Lemon Trio instances were last looked at for a sample they loaded (`follow_osc3_samples`).
-    pub osc3_look: Option<std::time::Instant>,
+    pub osc3_look: Option<web_time::Instant>,
     /// The running export opens the file manager on its first file when done (Open the folder when done).
     export_reveal: bool,
     /// The running export is PATTERNS > Quick render as audio clip / Render and replace's (spec: ui/pattern-render.md):
@@ -1595,6 +1623,10 @@ impl App {
                 plugdb: Default::default(),
                 z: vec![Win::Playlist, Win::ChannelRack],
                 no_focus: false,
+                #[cfg(target_arch = "wasm32")]
+                mobile_resize_lock: false,
+                #[cfg(target_arch = "wasm32")]
+                mobile_vel_line: false,
                 show_browser: true,
                 rack_pos: crate::arrange::RACK_POS,
                 rack_size: views::rack::DEFAULT_SIZE,
@@ -1729,6 +1761,18 @@ impl App {
             audio_log: Default::default(),
             updates: Default::default(),
             menu_notch: 0.0,
+            #[cfg(target_arch = "wasm32")]
+            drag_fine: None,
+            #[cfg(target_arch = "wasm32")]
+            last_ctrl_tap: None,
+            #[cfg(target_arch = "wasm32")]
+            step_swipe: None,
+            #[cfg(target_arch = "wasm32")]
+            mobile_held: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            mobile_focus: false,
+            #[cfg(target_arch = "wasm32")]
+            mobile_multi_sel: false,
             row_notch: 0.0,
             shift_clone: false,
             auto_close: Default::default(),
@@ -1959,6 +2003,10 @@ impl App {
                 }
                 self.state.message = Some(match r {
                     Ok((secs, files)) => {
+                        #[cfg(target_arch = "wasm32")]
+                        for f in &files {
+                            os_paths::vfs::queue_download(f);
+                        }
                         if self.export_reveal {
                             if let Some(f) = files.first() {
                                 crate::theme_library::show_in_folder(f);
@@ -2454,7 +2502,7 @@ impl App {
 
     /// `loading::sync_samplers` with the views following it (tests).
     #[cfg(test)]
-    fn sync_samplers(&mut self, deadline: Option<std::time::Instant>) -> bool {
+    fn sync_samplers(&mut self, deadline: Option<web_time::Instant>) -> bool {
         self.host(|s| crate::loading::sync_samplers(s, deadline))
     }
 
@@ -2817,7 +2865,7 @@ impl App {
 
     /// A wheel notch at `now`: after a pause (`history::WHEEL_PAUSE`) the run of notches before ends, so this one starts
     /// a step of its own (spec: ui/undo-steps.md).
-    pub(crate) fn wheel_pause(&mut self, now: std::time::Instant) {
+    pub(crate) fn wheel_pause(&mut self, now: web_time::Instant) {
         if self.wheel_at.is_some_and(|t| now.duration_since(t) >= crate::history::WHEEL_PAUSE) {
             self.state.session.history.end_gesture_run();
         }
@@ -3362,7 +3410,7 @@ impl App {
         if !s.shown(Win::Perf) {
             s.perf.reset();
             let src = self.perf_sources();
-            self.state.perf.read(std::time::Instant::now(), src);
+            self.state.perf.read(web_time::Instant::now(), src);
         }
         self.state.raise(Win::Perf);
         self.invalidate();
@@ -4046,7 +4094,7 @@ impl App {
         }
     }
 
-    fn cables_tick(&mut self, now: std::time::Instant) {
+    fn cables_tick(&mut self, now: web_time::Instant) {
         if !self.state.shown(Win::Mixer) {
             self.state.cables.get_mut().clear();
             self.cables_at = None;
@@ -4079,7 +4127,7 @@ impl App {
             // Scope / analyzer / peak bars: from the audio tap; repaint just the monitor when it changed.
             // The monitor advances at its own refresh rate, however often we tick.
             let (tp, rate) = (&self.state.session.transport, self.state.session.transport.sample_rate());
-            if self.state.monitor.update(std::time::Instant::now(), rate, || tp.take_peaks(), |b| tp.tap(b)) {
+            if self.state.monitor.update(web_time::Instant::now(), rate, || tp.take_peaks(), |b| tp.tap(b)) {
                 self.damage_band(MONITOR_RECT);
             }
         }
@@ -4468,7 +4516,11 @@ impl App {
         self.state.motion.get_mut().begin_frame(None);
         // The main window or the workspace shrank: the windows keep their part in it (`win_clamp::keep_all`). Moved
         // during a partial paint, the next frame is painted whole.
-        if crate::win_clamp::keep_all(&mut self.state) && damage.is_some() {
+        #[cfg(target_arch = "wasm32")]
+        let clamped_mobile = self.mobile_focus && self.clamp_floating_inside();
+        #[cfg(not(target_arch = "wasm32"))]
+        let clamped_mobile = false;
+        if (crate::win_clamp::keep_all(&mut self.state) || clamped_mobile) && damage.is_some() {
             self.invalidate();
         }
         // Plugin editors in this process colour their waveforms as the views do (spec: ui/settings-choices.md
@@ -4923,7 +4975,7 @@ impl App {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let fl = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flstheme"));
         let loaded = if fl {
-            std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| e.to_string()).map(|text| {
+            os_paths::vfs::read_file(path).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| e.to_string()).map(|text| {
                 // A picture named relative to the theme file stays found once the theme is kept elsewhere
                 // (`wallpaper::absolute_names`).
                 let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
@@ -4953,10 +5005,10 @@ impl App {
                 }
                 // Kept as the text taken in: its picture names made absolute.
                 if remember && fl && let (Some(d), Some(text)) = (os_paths::user_dir(), &self.state.fl_text) {
-                    let _ = std::fs::create_dir_all(&d);
+                    let _ = os_paths::vfs::create_dir_all(&d);
                     let keep = d.join("current.flstheme");
                     if keep.as_path() != path {
-                        let _ = std::fs::write(keep, text);
+                        let _ = os_paths::vfs::write_file(keep, text.as_bytes());
                     }
                 }
                 self.sync_preset();
@@ -5000,8 +5052,8 @@ impl App {
         self.theme = os_theme::Theme::new(&self.theme.name.clone(), palette, self.theme.adjust);
         os_theme::set_current(&self.theme.colors);
         if let Some(d) = theme_dir() {
-            let _ = std::fs::create_dir_all(&d);
-            let _ = std::fs::write(d.join("current.flstheme"), &text);
+            let _ = os_paths::vfs::create_dir_all(&d);
+            let _ = os_paths::vfs::write_file(d.join("current.flstheme"), text.as_bytes());
         }
         self.state.fl_text = Some(text);
         self.sync_preset();
@@ -5557,7 +5609,7 @@ impl App {
                 self.theme = design_theme(self.design(), false);
                 os_theme::set_current(&self.theme.colors);
                 if let Some(d) = theme_dir() {
-                    let _ = std::fs::remove_file(d.join("current.flstheme"));
+                    let _ = os_paths::vfs::remove_file(d.join("current.flstheme"));
                 }
                 self.state.fl_text = None;
                 self.state.theme_base = None;
@@ -5573,8 +5625,8 @@ impl App {
                     self.state.theme_base = Some(text.clone());
                     // Remembered like an imported theme (loaded at the next start).
                     if let Some(d) = theme_dir() {
-                        let _ = std::fs::create_dir_all(&d);
-                        let _ = std::fs::write(d.join("current.flstheme"), &text);
+                        let _ = os_paths::vfs::create_dir_all(&d);
+                        let _ = os_paths::vfs::write_file(d.join("current.flstheme"), text.as_bytes());
                     }
                     self.sync_preset();
                     self.state.message = Some(format!("Theme: {name}"));
@@ -5843,6 +5895,12 @@ impl App {
                     self.paint_velocity(last_x, last_y, x, y);
                     self.drag = Some(Drag::Velocity { last_x: x, last_y: y });
                 }
+                #[cfg(target_arch = "wasm32")]
+                Drag::VelocityLine { x0, y0, orig_notes } => {
+                    self.state.session.dirty = true;
+                    self.paint_velocity_line(x0, y0, x, y, &orig_notes);
+                    self.drag = Some(Drag::VelocityLine { x0, y0, orig_notes });
+                }
                 Drag::ControlErase { last_x } => {
                     self.erase_control_points(last_x, x);
                     self.drag = Some(Drag::ControlErase { last_x: x });
@@ -5919,12 +5977,35 @@ impl App {
                     self.damage_band(HINT_RECT);
                 }
                 Drag::RackPaint { row, on, last } => {
+                    #[cfg(target_arch = "wasm32")]
+                    if touch_input() {
+                        if let Some((sr, sk, x0, y0, v0, mut vel_mode)) = self.step_swipe {
+                            if sr == row && sk == last {
+                                if !vel_mode && (y - y0).abs() > 14.0 && (y - y0).abs() > (x - x0).abs() * 1.15 {
+                                    vel_mode = true;
+                                }
+                                if vel_mode {
+                                    let v = (v0 + (y0 - y) / 140.0).clamp(0.05, 1.0);
+                                    if let Some(txt) = crate::rack::set_step_velocity(&mut self.state, row, last, v) {
+                                        self.hint = Cow::Owned(txt);
+                                    }
+                                    self.step_swipe = Some((sr, sk, x0, y0, v0, true));
+                                    self.invalidate();
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                     if let Some(k) = views::rack::step_at(&self.state, x) {
                         if k != last {
                             for j in last.min(k)..=last.max(k) {
                                 crate::rack::set_step(&mut self.state, row, j, on);
                             }
                             self.drag = Some(Drag::RackPaint { row, on, last: k });
+                            #[cfg(target_arch = "wasm32")]
+                            if touch_input() {
+                                self.step_swipe = Some((row, k, x, y, crate::rack::step_velocity(&self.state, row, k), false));
+                            }
                             self.invalidate();
                         }
                     }
@@ -5992,7 +6073,11 @@ impl App {
                 }
                 Drag::Fader { track, y0, v0, level, others } => {
                     let per_px = views::mixer::FADER_PER_PX / f64::from(views::mixer::scale(self.state.win_rect(Win::Mixer)));
-                    let v = (v0 - f64::from(y - y0) * per_px).clamp(0.0, 1.0);
+                    #[cfg(target_arch = "wasm32")]
+                    let (eff_dy, _) = self.fine_dy(x, y, y0);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let eff_dy = y - y0;
+                    let v = (v0 - f64::from(eff_dy) * per_px).clamp(0.0, 1.0);
                     if let Some(t) = crate::edit::mixer::track_mut(&mut self.state.session, track) {
                         t.volume = Some(v);
                         self.state.session.dirty = true;
@@ -6017,7 +6102,11 @@ impl App {
                     self.damage_band(HINT_RECT);
                 }
                 Drag::Knob { id, y0, v0 } => {
-                    self.state.set_knob(id, v0 - (y - y0) * id.drag_rate());
+                    #[cfg(target_arch = "wasm32")]
+                    let (eff_dy, _) = self.fine_dy(x, y, y0);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let eff_dy = y - y0;
+                    self.state.set_knob(id, v0 - eff_dy * id.drag_rate());
                     self.record_knob(id);
                     self.multilink_knob(id.target());
                     self.hint = Cow::Owned(self.state.knob_text(id));
@@ -6091,8 +6180,12 @@ impl App {
                 Drag::PickSv(r) => self.picker_sv(r, x, y),
                 Drag::PickHue(r) => self.picker_hue(r, y),
                 Drag::Tempo { y0, t0, step } => {
+                    #[cfg(target_arch = "wasm32")]
+                    let (eff_dy, _) = self.fine_dy(x, y, y0);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let eff_dy = y - y0;
                     // Rounded to the box's thousandths, so repeated steps don't drift.
-                    let t = self.set_tempo(((t0 + f64::from(y0 - y).round() * step) * 1000.0).round() / 1000.0);
+                    let t = self.set_tempo(((t0 - f64::from(eff_dy).round() * step) * 1000.0).round() / 1000.0);
                     self.record_control(&Action::Tempo);
                     self.hint = Cow::Owned(format!("Tempo {t:.3} BPM"));
                     self.damage_band(TEMPO_RECT);
@@ -6328,6 +6421,94 @@ impl App {
         // Any press takes the Song info box away at once; one outside it goes on to what it is over.
         if action != Some(Action::SongInfo) {
             self.close_song_info();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.drag_fine = None;
+            self.step_swipe = None;
+            if touch_input()
+                && !self.modal_open()
+                && !crate::typein_ui::is_open(&self.state)
+                && !crate::remote_ui::is_open(&self.state)
+                && self.state.playlist.popup.is_none()
+                && self.state.menu_open.is_none()
+            {
+                use crate::knobs::KnobId;
+                use crate::typein::Target;
+                let target = action.as_ref().and_then(|a| match a {
+                    Action::Knob(id)
+                        if !matches!(id, KnobId::AutoLfo(_, k) if k.switch())
+                            && !matches!(id, KnobId::MidiOut(_, k) if k.switch()) =>
+                    {
+                        Some(Target::Knob(*id))
+                    }
+                    Action::Fader(t) => Some(Target::Fader(*t)),
+                    Action::Tempo => Some(Target::Tempo),
+                    Action::RackMixer(r) => Some(Target::RackTrack(*r)),
+                    _ => None,
+                });
+                if let (Some(a), Some(target)) = (&action, target) {
+                    let now = crate::anim::now();
+                    let is_double = self.last_ctrl_tap.as_ref().is_some_and(|(pa, pt, (px, py))| {
+                        pa == a && now.duration_since(*pt).as_millis() < 380 && (x - px).hypot(y - py) < 22.0
+                    });
+                    if is_double {
+                        self.last_ctrl_tap = None;
+                        self.drag = None;
+                        self.pressed = None;
+                        crate::typein_ui::open(&mut self.state, target, (x, y));
+                        self.invalidate();
+                        return;
+                    }
+                    self.last_ctrl_tap = Some((a.clone(), now, (x, y)));
+                } else {
+                    self.last_ctrl_tap = None;
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if touch_input()
+            && self.mobile_multi_sel
+            && !self.modal_open()
+            && !crate::typein_ui::is_open(&self.state)
+            && !crate::remote_ui::is_open(&self.state)
+            && self.state.playlist.popup.is_none()
+            && self.state.menu_open.is_none()
+        {
+            match &action {
+                Some(Action::PianoNote(i)) => {
+                    let s = &mut self.state;
+                    if let Some(ch) = piano::channel(s) {
+                        let pat = s.pattern();
+                        let mut sel = s.piano.selection(pat, Some(ch));
+                        if let Some(pos) = sel.iter().position(|&k| k == *i) {
+                            sel.remove(pos);
+                        } else {
+                            sel.push(*i);
+                        }
+                        s.piano.select(pat, ch, sel);
+                        self.damage_piano();
+                        self.invalidate();
+                        return;
+                    }
+                }
+                Some(Action::PlaylistArea) => {
+                    if let Some(g) = self.pl_grid {
+                        let pg = crate::playlist::PGeom::new(&self.state, g);
+                        if let Some(ci) = crate::playlist::clip_at(&self.state.session, &pg, x, y) {
+                            let sel = &mut self.state.playlist.sel;
+                            if let Some(pos) = sel.iter().position(|&k| k == ci) {
+                                sel.remove(pos);
+                            } else {
+                                sel.push(ci);
+                            }
+                            self.invalidate();
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         self.pressed = action.clone();
         self.armed = None;
@@ -6930,7 +7111,7 @@ impl App {
             self.ghost_right = None;
             return false;
         };
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let double = self.ghost_right.is_some_and(|(r, at)| r == row && now.duration_since(at).as_millis() < 450);
         self.ghost_right = (!double).then_some((row, now));
         if double {
@@ -6995,6 +7176,15 @@ impl App {
             self.invalidate();
         }
         self.hold_key(None, false);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(Drag::VelocityLine { x0, y0, .. }) = self.drag {
+            self.state.piano.ramp_line = None;
+            if self.state.piano.lane.is_channel() {
+                self.paint_velocity(x0, y0, self.mouse.0, self.mouse.1);
+            }
+            self.state.session.dirty = true;
+            self.damage_piano();
+        }
         if matches!(self.drag, Some(Drag::Velocity { .. })) {
             self.state.session.dirty = true;
         }
@@ -7043,6 +7233,11 @@ impl App {
             self.damage_piano();
             self.drag = None;
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.drag_fine = None;
+            self.step_swipe = None;
         }
         self.invalidate();
         self.drag = None;
@@ -7324,6 +7519,40 @@ impl App {
         if piano::erase_controls(&mut self.state.session, ch, param, from, to) > 0 {
             self.damage_rect(panel);
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn paint_velocity_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, orig_notes: &[(usize, u8)]) {
+        let (Some(g), Some(panel)) = (self.piano_geom(), self.piano_panel) else { return };
+        let lane = self.state.piano.lane;
+        self.state.piano.ramp_line = Some((x0, y0, x1, y1));
+        if lane.is_channel() {
+            let c = self.state.piano.pitch_center;
+            let v0 = lane.control_at(panel, y0, c);
+            let v1 = lane.control_at(panel, y1, c);
+            self.hint = Cow::Owned(format!("Ramp: {v0} → {v1}"));
+            self.damage_rect(panel);
+            return;
+        }
+        let v0 = lane.value_at(panel, y0);
+        let v1 = lane.value_at(panel, y1);
+        self.hint = Cow::Owned(format!("Ramp: {v0} → {v1}"));
+        let (lx, rx) = (x0.min(x1), x0.max(x1));
+        let dx = x1 - x0;
+        let p = piano::pattern_mut(&mut self.state.session);
+        for &(i, old_v) in orig_notes {
+            if let Some(n) = p.notes.get_mut(i) {
+                let nx = g.x_of(n.position as f32);
+                if nx >= lx - 2.0 && nx <= rx + 2.0 {
+                    let t = if dx.abs() < 1.0 { 1.0 } else { ((nx - x0) / dx).clamp(0.0, 1.0) };
+                    let y_at = y0 + (y1 - y0) * t;
+                    lane.set(n, lane.value_at(panel, y_at));
+                } else {
+                    lane.set(n, old_v);
+                }
+            }
+        }
+        self.damage_rect(panel);
     }
 
     /// Set the event panel's property of this channel's notes whose start lies between the last and
@@ -8248,7 +8477,13 @@ impl App {
         for (_, note) in std::mem::take(&mut self.perf_typed) {
             self.perform_note(note, TYPING_VELOCITY, false);
         }
+        #[cfg(target_arch = "wasm32")]
+        for (tag, row, key) in std::mem::take(&mut self.mobile_held) {
+            self.state.session.live(crate::session::Live::NoteOff { row, key });
+            self.step_edit_up(crate::step_edit::Src::Touch(tag));
+        }
         if self.typing_held.is_empty() {
+            self.typing_lit_changed();
             return;
         }
         for (_, row, key) in std::mem::take(&mut self.typing_held) {
@@ -8270,7 +8505,11 @@ impl App {
     /// Held typing-keyboard keys and MIDI notes light on the piano roll's keyboard (§4).
     pub fn typing_lit_changed(&mut self) {
         let channels = &self.state.session.project.channels;
-        let midi = self.state.session.midi_play.lit().chain(self.state.touch.held.map(|(key, row)| (row, u16::from(key))));
+        #[cfg(target_arch = "wasm32")]
+        let mob = self.mobile_held.iter().map(|&(_, row, key)| (row, key));
+        #[cfg(not(target_arch = "wasm32"))]
+        let mob = std::iter::empty::<(usize, u16)>();
+        let midi = self.state.session.midi_play.lit().chain(self.state.touch.held.map(|(key, row)| (row, u16::from(key)))).chain(mob);
         self.state.piano.typed = self.typing_held.iter().map(|&(_, row, key)| (row, key)).chain(midi).filter_map(|(row, key)| Some((channels.get(row)?.index, i32::from(key)))).collect();
         match self.piano_grid {
             Some(g) => self.damage_rect(Rect::new(g.x - 73.0, g.y, 73.0, g.h)),
@@ -8460,7 +8699,11 @@ impl App {
                 s.piano.last_len = n.length.max(g.step);
                 s.piano.last_controls = Some(n);
                 let nr = g.note_rect(&n).unwrap_or_default();
-                self.drag = Some(if x >= nr.right() - resize_zone(nr.w) {
+                #[cfg(target_arch = "wasm32")]
+                let force_resize = s.mobile_resize_lock;
+                #[cfg(not(target_arch = "wasm32"))]
+                let force_resize = false;
+                self.drag = Some(if force_resize || x >= nr.right() - resize_zone(nr.w) {
                     self.resize_cursor = true;
                     Drag::NoteResize { x0: x, orig }
                 } else {
@@ -8478,6 +8721,22 @@ impl App {
             }
             Action::PianoVelocity => {
                 piano::snapshot(&mut s.session);
+                #[cfg(target_arch = "wasm32")]
+                if s.mobile_vel_line {
+                    let lane = s.piano.lane;
+                    let orig_notes = if lane.is_channel() {
+                        Vec::new()
+                    } else {
+                        let notes = piano::notes(&s.session);
+                        piano::targets(s)
+                            .into_iter()
+                            .filter_map(|i| notes.get(i).map(|n| (i, lane.get(n))))
+                            .collect()
+                    };
+                    self.drag = Some(Drag::VelocityLine { x0: x, y0: y, orig_notes: orig_notes.clone() });
+                    self.paint_velocity_line(x, y, x, y, &orig_notes);
+                    return;
+                }
                 self.drag = Some(Drag::Velocity { last_x: x, last_y: y });
                 self.paint_velocity(x, y, x, y);
             }
@@ -9198,12 +9457,21 @@ impl App {
         s.piano.clear_selection();
         // One undo step for the press and the painting that follows (`rack::set_step`).
         crate::rack::grow_for_step(s, k);
-        if crate::prefs::check(&crate::prefs::BOTH_MOUSE_BUTTONS) {
+        let paint_on = if crate::prefs::check(&crate::prefs::BOTH_MOUSE_BUTTONS) {
             crate::rack::set_step(s, i, k, !right);
+            !right
         } else {
-            crate::rack::toggle_step(s, i, k);
+            let now_on = crate::rack::toggle_step(s, i, k);
+            #[cfg(target_arch = "wasm32")]
+            if touch_input() && !right { now_on } else { !right }
+            #[cfg(not(target_arch = "wasm32"))]
+            { !right }
+        };
+        #[cfg(target_arch = "wasm32")]
+        if touch_input() && !right {
+            self.step_swipe = Some((i, k, self.mouse.0, self.mouse.1, crate::rack::step_velocity(&self.state, i, k), false));
         }
-        self.drag = Some(Drag::RackPaint { row: i, on: !right, last: k });
+        self.drag = Some(Drag::RackPaint { row: i, on: paint_on, last: k });
     }
 
     /// Speaker (spec: ui/channel-rack.md §7): plays the current pattern; while it plays, pauses / resumes.
@@ -9693,7 +9961,7 @@ impl App {
         use crate::toolbar::{Layout, PresetId, PRESETS};
         let l = match &id {
             PresetId::Factory(i) => PRESETS.get(*i).map(|p| p.layout()),
-            PresetId::User(path) => std::fs::read_to_string(path).ok().and_then(|t| Layout::parse(&t)),
+            PresetId::User(path) => os_paths::vfs::read_to_string(path).ok().and_then(|t| Layout::parse(&t)),
         };
         match l {
             Some(l) => {
@@ -9714,7 +9982,7 @@ impl App {
             self.state.message = Some("Toolbar presets need a user folder".into());
             return;
         };
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = os_paths::vfs::create_dir_all(&dir);
         let start = self.state.bar.user_current().map_or_else(|| "My toolbar".to_string(), |p| p.name.clone());
         let dlg = FileDlg::new(Mode::Save, "Save toolbar preset as", "toolbar preset", crate::dialog::Then::SaveToolbarPreset)
             .filter("Lemon Studio toolbar preset", &[EXT])
@@ -9746,7 +10014,7 @@ impl App {
 
     /// The delete question answered Yes: the preset's file goes. The layout stays on the toolbar.
     fn toolbar_deleted(&mut self, path: PathBuf) {
-        self.state.message = Some(match std::fs::remove_file(&path) {
+        self.state.message = Some(match os_paths::vfs::remove_file(&path) {
             Ok(()) => format!("Toolbar preset deleted: {}", crate::toolbar::preset_name(&path)),
             Err(e) => format!("Toolbar preset not deleted: {e}"),
         });
@@ -9885,7 +10153,7 @@ fn monitor_cfg_path() -> Option<PathBuf> {
 /// Monitor settings from `monitor.txt` in the user folder (written by the debug panel's Save), else defaults.
 fn load_monitor_cfg() -> crate::monitor::Settings {
     let mut cfg = crate::monitor::Settings::default();
-    if let Some(text) = monitor_cfg_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+    if let Some(text) = monitor_cfg_path().and_then(|p| os_paths::vfs::read_to_string(p).ok()) {
         cfg.load(&text);
     }
     cfg
@@ -9899,7 +10167,7 @@ fn cable_cfg_path() -> Option<PathBuf> {
 /// defaults.
 fn load_cable_cfg() -> crate::cable::Tuning {
     let mut t = crate::cable::Tuning::default();
-    if let Some(text) = cable_cfg_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+    if let Some(text) = cable_cfg_path().and_then(|p| os_paths::vfs::read_to_string(p).ok()) {
         t.load(&text);
     }
     t
@@ -9908,24 +10176,24 @@ fn load_cable_cfg() -> crate::cable::Tuning {
 fn save_cable_cfg(t: &crate::cable::Tuning) -> Result<PathBuf, String> {
     let p = cable_cfg_path().ok_or("no user folder")?;
     if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        os_paths::vfs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&p, t.dump()).map_err(|e| e.to_string())?;
+    os_paths::vfs::write_file(&p, t.dump().as_bytes()).map_err(|e| e.to_string())?;
     Ok(p)
 }
 
 fn save_monitor_cfg(cfg: &crate::monitor::Settings) -> Result<PathBuf, String> {
     let p = monitor_cfg_path().ok_or("no user folder")?;
     if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        os_paths::vfs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&p, cfg.dump()).map_err(|e| e.to_string())?;
+    os_paths::vfs::write_file(&p, cfg.dump().as_bytes()).map_err(|e| e.to_string())?;
     Ok(p)
 }
 
 /// Read a `.flstheme` (spec ui/flstheme.md) or a Lemon Studio theme text file.
 pub fn theme_from_file(path: &std::path::Path) -> Result<Theme, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = os_paths::vfs::read_file(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&bytes);
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flstheme")) {
@@ -9962,7 +10230,7 @@ pub fn saved_design() -> Design {
         return Design::Citrus;
     }
     os_paths::user_file("design.txt")
-        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|f| os_paths::vfs::read_to_string(f).ok())
         .and_then(|t| Design::parse(&t))
         .unwrap_or(Design::Lemon)
 }
@@ -9972,8 +10240,8 @@ fn save_design(d: Design) {
         return;
     }
     if let Some(dir) = os_paths::user_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("design.txt"), d.name());
+        let _ = os_paths::vfs::create_dir_all(&dir);
+        let _ = os_paths::vfs::write_file(dir.join("design.txt"), d.name().as_bytes());
     }
 }
 
@@ -9997,10 +10265,12 @@ pub fn skin_theme(d: Design, name: &str, fl: Option<&str>) -> Theme {
 /// comes first, or there is none). Tests have none.
 fn saved_fl_text() -> Option<String> {
     let dir = theme_dir()?;
-    if dir.join("theme.txt").exists() {
+    let theme_txt = dir.join("theme.txt");
+    let has_theme_txt = if cfg!(target_arch = "wasm32") { os_paths::vfs::exists_exact(&theme_txt) } else { theme_txt.exists() };
+    if has_theme_txt {
         return None;
     }
-    std::fs::read(dir.join("current.flstheme")).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    os_paths::vfs::read_file(dir.join("current.flstheme")).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn load_theme_inner() -> Theme {
@@ -10010,7 +10280,8 @@ fn load_theme_inner() -> Theme {
     let Some(dir) = os_paths::user_dir() else { return Theme::default() };
     for f in ["theme.txt", "current.flstheme"] {
         let p = dir.join(f);
-        if p.exists() {
+        let exists = if cfg!(target_arch = "wasm32") { os_paths::vfs::exists_exact(&p) } else { p.exists() };
+        if exists {
             match theme_from_file(&p) {
                 Ok(t) => return t,
                 Err(e) => eprintln!("theme {f}: {e}; using the default"),
@@ -10533,7 +10804,7 @@ mod tests {
             app.state.monitor.debug = true;
             let mut seed = 12345u32;
             let mut phase = 0.0f32;
-            app.state.monitor.update(std::time::Instant::now(), 48000, || (0.5, 0.42), |b| {
+            app.state.monitor.update(web_time::Instant::now(), 48000, || (0.5, 0.42), |b| {
                 for v in b.iter_mut() {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                     let noise = (seed >> 8) as f32 / 8388608.0 - 1.0;
@@ -14662,7 +14933,7 @@ mod tests {
         let mut app = App::new(None);
         frame(&mut app, &mut c, None);
         let r = hit_rect(&app, &Action::CpuPanel);
-        assert!(app.state.cpu.update(std::time::Instant::now(), Some(0.25), 3, 0, 0));
+        assert!(app.state.cpu.update(web_time::Instant::now(), Some(0.25), 3, 0, 0));
         app.mouse_move(r.cx(), r.cy());
         assert!(app.hint.contains("Audio load 25%") && app.hint.contains("3 voices"), "{}", app.hint);
         // One click does nothing; the menu's Audio settings opens the Audio tab.
@@ -14909,7 +15180,8 @@ mod tests {
     fn cpu_panel_menu_and_performance_monitor() {
         use crate::cpu::{CpuCmd, Refresh};
         use crate::perf::{Col, PerfAct};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         use crate::keys::{Key, NamedKey};
         let Ok(mut c) = Canvas::new(1920, 1080, 1.0) else { return };
         let mut app = App::new(None);
@@ -15163,7 +15435,8 @@ mod tests {
     /// the same as a full paint, in both designs; once out, ticking stops.
     #[test]
     fn tempo_tapper_flash_repaints_the_pad() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         for design in Design::ALL {
             let Ok(mut a) = Canvas::new(1920, 1080, 1.0) else { return };
             let mut b = Canvas::new(1920, 1080, 1.0).unwrap();
@@ -15203,7 +15476,8 @@ mod tests {
     #[ignore]
     fn render_ahead_on_asio() {
         use crate::audio_cfg::AudioCfg;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let driver = var("LEMON_ASIO").unwrap_or_else(|| "ASIO4ALL v2".into());
         let buffers: Vec<u32> = var("LEMON_ASIO_BUFFERS").unwrap_or_else(|| "64,128,256".into()).split(',').filter_map(|b| b.trim().parse().ok()).collect();
@@ -15319,7 +15593,8 @@ mod tests {
     #[test]
     #[ignore]
     fn playing_lemon_3x_osc_keeps_the_audio_going() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         use crate::keys::KeyCode;
         let mut app = App::new(None);
         app.state.session.plugins = crate::plugins::Plugins::default();
@@ -15575,7 +15850,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("os-app-long-clip-{}-export.wav", std::process::id()));
         a.state.session.plugins.set_offline(true);
         a.state.session.transport.export(&p, PlayMode::Song, 48000, crate::export::Job::wav(&out));
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         loop {
             match a.state.session.transport.export_status() {
                 crate::transport::Export::Done(r) => break assert!(r.is_ok(), "{r:?}"),
@@ -15640,7 +15915,7 @@ mod tests {
             a.state.session.plugins.set_offline(false);
             lemon_sampler::stream::export_started();
             a.state.session.transport.export(&p, PlayMode::Song, 48000, crate::export::Job::wav(&out));
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             loop {
                 match a.state.session.transport.export_status() {
                     crate::transport::Export::Done(r) => break assert!(r.is_ok(), "{r:?}"),
@@ -15698,7 +15973,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("os-app-crossfade-{}-export.wav", std::process::id()));
         a.state.session.plugins.set_offline(true);
         a.state.session.transport.export(&p, PlayMode::Song, 48000, crate::export::Job::wav(&out));
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         loop {
             match a.state.session.transport.export_status() {
                 crate::transport::Export::Done(r) => break assert!(r.is_ok(), "{r:?}"),
@@ -15814,7 +16089,7 @@ mod tests {
         b.state.session.plugins.available = crate::plugins::builtin();
         b.open(flp.clone());
         let _ = std::fs::remove_file(&flp);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while !b.state.session.hosted_rows.contains(&row) && t0.elapsed() < std::time::Duration::from_secs(20) {
             b.plugin_tick();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -15922,7 +16197,7 @@ mod tests {
         assert!(app.animating(), "the panel keeps ticking");
         let mut canvas = Canvas::new(1920, 1080, 1.0).unwrap();
         app.paint(&mut canvas, None);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while app.loading() && t0.elapsed() < std::time::Duration::from_secs(20) {
             app.plugin_tick();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -16049,7 +16324,7 @@ mod tests {
         app.state.session.plugins.available = crate::plugins::builtin();
         app.open(dir.join("Song.lemon"));
         let mut canvas = Canvas::new(1920, 1080, 1.0).unwrap();
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while app.loading() && t0.elapsed() < std::time::Duration::from_secs(20) {
             app.plugin_tick();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -16814,7 +17089,7 @@ mod tests {
         // Two seconds on, its rect is repainted and the label has moved.
         app.state.browser_marquee.get_mut().as_mut().unwrap().since -= std::time::Duration::from_secs(2);
         app.take_damage();
-        app.marquee_tick(std::time::Instant::now());
+        app.marquee_tick(web_time::Instant::now());
         assert!(app.has_damage());
         frame(&mut app, &mut c, None);
         assert!(app.state.browser_marquee.borrow().as_ref().unwrap().off > 0.0);
@@ -17233,7 +17508,7 @@ mod tests {
         // Song mode. A device opening for the first time may take a while.
         app.act(Action::PatSong(true));
         app.act(Action::Play);
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         while app.state.session.transport.tick() <= 10.0 && start.elapsed() < std::time::Duration::from_secs(3) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -19921,7 +20196,7 @@ mod tests {
 
     /// Follows a playlist render (Consolidate, Export all playlist tracks) as the app's tick does, until it is done.
     fn finish_playlist_render(app: &mut App) -> String {
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while app.state.session.export.is_some() || app.playlist_render.is_some() {
             assert!(t0.elapsed().as_secs() < 120, "the render did not finish");
             app.export_tick();
@@ -21540,7 +21815,7 @@ mod tests {
         // Held: steps every repeat until the handle is under the pointer (1584 ticks), then it stays.
         app.mouse_down();
         assert_eq!(pos(&app), 72);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         for i in 1..60 {
             app.song_pos_tick(t0 + std::time::Duration::from_millis(250 * i));
         }
@@ -23901,7 +24176,7 @@ mod tests {
         app.open_settings(PLUGINS);
         frame(&mut app, &mut c, None);
         let finish = |app: &mut App| {
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             while app.sweep.is_some() && t0.elapsed() < std::time::Duration::from_secs(20) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 app.scan_tick();
@@ -24006,7 +24281,7 @@ mod tests {
         a.open_settings(PLUGINS);
         frame(&mut a, &mut c, None);
         let finish = |a: &mut App| {
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             while a.sweep.is_some() && t0.elapsed() < std::time::Duration::from_secs(120) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 a.scan_tick();
@@ -24100,7 +24375,7 @@ mod tests {
         let export = |a: &mut App, tag: &str| -> Vec<f32> {
             let path = std::env::temp_dir().join(format!("lemon-vst2-{tag}-{}.wav", std::process::id()));
             a.state.session.transport.export(&a.state.session.project, os_engine::PlayMode::Song, rate, crate::export::Job::wav(&path));
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             let _secs = loop {
                 match a.state.session.transport.export_status() {
                     crate::transport::Export::Done(r) => break r.expect("export").0,
@@ -24449,7 +24724,7 @@ mod tests {
         AudioCfg::default().with(Set::Asio(driver)).apply();
         let mut app = App::new(None);
         // The driver opens with the audio thread; the page then shows its buffer length.
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while crate::device::opens() == 0 && t.elapsed() < std::time::Duration::from_secs(3) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -24485,7 +24760,7 @@ mod tests {
         app.state.playlist.popup = None;
         // As picked on the page: the driver is let go of, and the device opens in exclusive mode with the first note.
         app.set_audio(Set::Mode(true));
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while app.state.session.transport.opened().is_some() && t.elapsed() < std::time::Duration::from_secs(3) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

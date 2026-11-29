@@ -8,7 +8,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use crate::app::{App, State};
 use crate::dialog::{spans, Answer, Kind, Msg, Then};
 #[allow(unused_imports)]
@@ -86,9 +87,12 @@ pub fn search(app: &mut App, folder: PathBuf) {
     }
     let (tx, rx) = channel();
     let root = folder.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let _ = tx.send(find_in(&root, wanted, Instant::now() + SEARCH_TIME));
     });
+    #[cfg(target_arch = "wasm32")]
+    let _ = tx.send(find_in(&root, wanted, Instant::now() + SEARCH_TIME));
     app.state.session.missing.search = Some(Search { rx, folder, started: Instant::now() });
     app.invalidate();
 }

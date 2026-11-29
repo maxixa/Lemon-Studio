@@ -5,7 +5,7 @@
 //! The clock the program reads (control-plane step 9: the session's; `crate::anim` re-exports it for the motions).
 //! Tests run one of their own, or none.
 
-use std::time::Instant;
+use web_time::Instant;
 #[cfg(any(test, feature = "test-util"))]
 use std::time::Duration;
 

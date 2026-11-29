@@ -94,7 +94,8 @@ thread_local! {
 
 /// The first `Project_N` (N from 1) that names nothing in `root`, as a folder or as a project file.
 pub fn free_name(root: &Path) -> String {
-    let taken = |n: &str| !root.as_os_str().is_empty() && (root.join(n).exists() || root.join(format!("{n}.flp")).exists() || root.join(format!("{n}.{}", crate::project_files::EXT)).exists());
+    let exists = |p: PathBuf| if cfg!(target_arch = "wasm32") { os_paths::vfs::exists_exact(&p) || os_paths::vfs::is_dir(&p) } else { p.exists() };
+    let taken = |n: &str| !root.as_os_str().is_empty() && (exists(root.join(n)) || exists(root.join(format!("{n}.flp"))) || exists(root.join(format!("{n}.{}", crate::project_files::EXT))));
     (1u32..).map(|n| format!("Project_{n}")).find(|n| !taken(n)).expect("a free name")
 }
 
@@ -396,7 +397,7 @@ impl App {
         prefs::set_text(COPY_KEY, if f.copy { "1" } else { "0" });
         prefs::set_text(FILES_KEY, FILES[usize::from(f.files).min(FILES.len() - 1)]);
         let dir = f.folder();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
+        if let Err(e) = os_paths::vfs::create_dir_all(&dir) {
             self.tell(Kind::Error, f.title(), spans(&["", &dir.display().to_string(), &format!(" could not be made: {e}")]));
             return self.dialog_done(Then::SaveProject(f.next), Reply::File(None));
         }

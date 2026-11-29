@@ -96,9 +96,9 @@ pub struct Session {
     /// The piano roll's play-start marker (ticks): pattern playback starts here (spec ui/piano-roll.md §10).
     pub pat_pos: u32,
     /// External sync messages waiting out a positive offset (`midi_play::ext_message_in`).
-    pub ext_pending: std::collections::VecDeque<(std::time::Instant, crate::midi_in::Msg)>,
+    pub ext_pending: std::collections::VecDeque<(web_time::Instant, crate::midi_in::Msg)>,
     /// When the external clock's tempo was last applied.
-    pub ext_tempo_at: Option<std::time::Instant>,
+    pub ext_tempo_at: Option<web_time::Instant>,
     /// Recording: armed, the take, count-in, the score logger (`crate::record`).
     pub rec: crate::record::Rec,
     /// One-click audio recording under way (spec: ui/one-click-recording.md §2).

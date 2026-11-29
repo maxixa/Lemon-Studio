@@ -66,7 +66,7 @@ mod tests {
         let mut l = Loading::start(&crate::settings_file::store(), &p);
         assert_eq!(l.workers, 1, "off");
         // Off the UI thread all the same: every file comes back from the one worker.
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !l.decode_done() {
             assert!(t.elapsed() < std::time::Duration::from_secs(10), "the worker finishes");
             std::thread::sleep(std::time::Duration::from_millis(1));

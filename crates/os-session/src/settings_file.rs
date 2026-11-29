@@ -72,7 +72,7 @@ impl SettingsStore {
     /// `settings.txt` in `dir`: read now, written whole whenever a value changes.
     pub fn at(dir: impl Into<std::path::PathBuf>) -> SettingsStore {
         let file = dir.into().join("settings.txt");
-        let store = std::fs::read_to_string(&file).map(|t| Store::parse(&t)).unwrap_or_default();
+        let store = os_paths::vfs::read_to_string(&file).map(|t| Store::parse(&t)).unwrap_or_default();
         SettingsStore { store: std::sync::Arc::new(Mutex::new(store)), file: Some(file) }
     }
 
@@ -141,12 +141,19 @@ impl SettingsStore {
     /// file.
     fn keep(&self, s: &Store) {
         let Some(file) = &self.file else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        #[cfg(target_arch = "wasm32")]
+        {
+            os_paths::vfs::write(file, s.text().into_bytes());
         }
-        let tmp = file.with_extension("txt.tmp");
-        if std::fs::write(&tmp, s.text()).is_ok() && std::fs::rename(&tmp, file).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = file.with_extension("txt.tmp");
+            if std::fs::write(&tmp, s.text()).is_ok() && std::fs::rename(&tmp, file).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }

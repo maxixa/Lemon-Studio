@@ -13,3 +13,11 @@ CLAUDE.md
 
 # macOS Finder metadata
 .DS_Store
+
+# WASM build output & E2E deps
+/web/pkg/
+/web/e2e/node_modules/
+
+# Local debug/dump artifacts
+*_dump.txt
+*.log

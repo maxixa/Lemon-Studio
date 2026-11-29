@@ -16,7 +16,8 @@
 // spec: ui/settings.md "Info", ui/settings-choices.md "Info", flp/events/project-info.md
 
 #![allow(deprecated)] // writes the project directly (`crate::locked`; control-plane step 14 removes this)
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use os_model::{Project, WorkTime};
 

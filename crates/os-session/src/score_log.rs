@@ -9,7 +9,8 @@
 
 use crate::step_edit::Src;
 use os_model::Note;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// How long the log keeps a note.
 const KEEP: Duration = Duration::from_secs(30 * 60);

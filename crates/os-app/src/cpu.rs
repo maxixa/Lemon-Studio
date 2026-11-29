@@ -9,7 +9,8 @@
 // spec: ui/main-window.md §13 (CPU panel), audio/voices.md §5
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// Readings kept for the load graph (one 2 px column each, newest on the right).
 pub const HISTORY: usize = 37;

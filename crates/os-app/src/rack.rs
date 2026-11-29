@@ -808,6 +808,43 @@ pub fn toggle_step(s: &mut State, r: usize, k: u32) -> bool {
     on
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn step_velocity(s: &State, r: usize, k: u32) -> f32 {
+    let Some(ch) = ch_index(&s.session, r) else { return 100.0 / 128.0 };
+    let ps = per_step(&s.session);
+    s.session
+        .project
+        .pattern(s.pattern())
+        .and_then(|p| p.notes.iter().find(|n| n.channel == ch && n.position / ps == k && !n.muted()))
+        .map_or(100.0 / 128.0, |n| (f32::from(n.velocity) / 128.0).clamp(0.05, 1.0))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_step_velocity(s: &mut State, r: usize, k: u32, v: f32) -> Option<String> {
+    let ch = ch_index(&s.session, r)?;
+    let ps = per_step(&s.session);
+    if !s.session.project.pattern(s.pattern()).is_some_and(|p| step_on(&p.notes, ch, k, ps)) {
+        set_step(s, r, k, true);
+    }
+    let mut notes = row_notes(&s.session, r);
+    let idx = notes.iter().position(|n| n.channel == ch && n.position / ps == k && !n.muted())?;
+    let v = v.clamp(0.05, 1.0);
+    notes[idx].velocity = (v * 128.0).round().clamp(1.0, 127.0) as u8;
+    crate::mixer::track_ids(s);
+    let channel = ch_id(s, r)?;
+    let set = move |_: &State, pattern| {
+        vec![Command::SetNotes {
+            pattern,
+            channel: Some(channel),
+            notes: notes.iter().map(|n| crate::control::command::NoteIn::of(n, channel)).collect(),
+        }]
+    };
+    if let Some(e) = on_pattern(s, "Step velocity", Some(crate::history::Run::Graph), false, set) {
+        s.message = Some(e);
+    }
+    Some(format!("Step {} Vel {:.0}%", k + 1, v * 100.0))
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Channel edits
 

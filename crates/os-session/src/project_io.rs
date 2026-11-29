@@ -193,7 +193,11 @@ pub fn start_loading(ses: &mut Session) {
 /// before version 24.2 is converted to the current one (spec: flp/layouts.md "Converting to the newer layout"); one the
 /// conversion cannot handle is refused with the version it was saved by (the second part of the error).
 pub fn read(path: &Path) -> Result<(os_flp::FlpFile, os_model::Project, bool), (String, Option<String>)> {
-    let mut f = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| os_flp::FlpFile::parse(&b).map_err(|e| e.to_string())).map_err(|e| (e, None))?;
+    #[cfg(target_arch = "wasm32")]
+    let b = os_paths::vfs::read(path).or_else(|| std::fs::read(path).ok()).ok_or_else(|| (format!("file not found in VFS: {}", path.display()), None))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let b = std::fs::read(path).map_err(|e| (e.to_string(), None))?;
+    let mut f = os_flp::FlpFile::parse(&b).map_err(|e| (e.to_string(), None))?;
     match os_flp::project::upgrade(&mut f).and_then(|converted| Ok((os_flp::project::load(&f)?, converted))) {
         Ok((p, converted)) => Ok((f, p, converted)),
         Err(os_flp::project::ProjectError::LegacyLayout(v)) => Err((os_flp::project::ProjectError::LegacyLayout(v.clone()).to_string(), Some(v))),

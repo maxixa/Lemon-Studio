@@ -9,7 +9,7 @@
 // spec: ui/tempo-tapper.md
 
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use web_time::Instant;
 
 /// After the first tap, a second one this long after it or later starts a new count (§2).
 pub const FIRST_GAP: f64 = 2.0;

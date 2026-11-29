@@ -897,7 +897,7 @@ pub fn max_scroll(s: &State) -> f32 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Marquee {
     pub key: String,
-    pub since: std::time::Instant,
+    pub since: web_time::Instant,
     pub rect: Rect,
     pub over: f32,
     pub off: f32,

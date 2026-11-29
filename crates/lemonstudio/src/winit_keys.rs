@@ -419,15 +419,27 @@ pub fn to_winit(c: KeyCode) -> Option<w::KeyCode> {
 }
 
 /// The key with this scancode (the plugin frames' keys).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn scancode(s: u32) -> KeyCode {
     use winit::platform::scancode::PhysicalKeyExtScancode;
     physical(w::PhysicalKey::from_scancode(s))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn scancode(_s: u32) -> KeyCode {
+    KeyCode::Unidentified
+}
+
 /// The scancode of `c` (the X11 frames read the key map by them).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn to_scancode(c: KeyCode) -> Option<u32> {
     use winit::platform::scancode::PhysicalKeyExtScancode;
     to_winit(c)?.to_scancode()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn to_scancode(_c: KeyCode) -> Option<u32> {
+    None
 }
 
 /// A named key.

@@ -10,7 +10,7 @@
 #![allow(unused_imports)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use os_host::SharedPlugin;
 #[cfg(plugin_windows)]

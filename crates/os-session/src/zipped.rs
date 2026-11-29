@@ -58,6 +58,12 @@ type Entry = (usize, PathBuf, u64);
 /// Unzips `zip` into a folder beside it named after it (`unzip_into`), else under `fallback`; returns the project file:
 /// the one nearest the top of the zip (then by name). Names that would leave the folder are skipped.
 pub fn unzip(zip: &Path, fallback: Option<&Path>, done: &AtomicU64, total: &AtomicU64) -> Result<PathBuf, String> {
+    #[cfg(target_arch = "wasm32")]
+    let mut a = {
+        let bytes = os_paths::vfs::read_file(zip).map_err(|e| e.to_string())?;
+        zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(|e| e.to_string())?
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let mut a = zip::ZipArchive::new(io::BufReader::new(File::open(zip).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
     let mut entries: Vec<Entry> = Vec::new();
     for i in 0..a.len() {
@@ -96,12 +102,24 @@ pub fn unzip(zip: &Path, fallback: Option<&Path>, done: &AtomicU64, total: &Atom
 /// it is this zip unzipped before (it has the project file, and no file of the zip's with another size).
 fn folder_for(base: &Path, stem: &str, entries: &[Entry], project: &Path) -> Option<PathBuf> {
     (1..100).map(|n| if n == 1 { base.join(stem) } else { base.join(format!("{stem} ({n})")) }).find(|d| {
-        if !d.exists() {
-            return true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !os_paths::vfs::is_dir(d) && !os_paths::vfs::exists_exact(d) {
+                return true;
+            }
+            let same = |rel: &Path, size: u64| os_paths::vfs::len_exact(&d.join(rel)) == Some(size);
+            let unzipped = entries.iter().any(|e| e.1 == project && same(&e.1, e.2));
+            unzipped && entries.iter().all(|(_, rel, size)| !os_paths::vfs::exists_exact(&d.join(rel)) || same(rel, *size))
         }
-        let same = |rel: &Path, size: u64| std::fs::metadata(d.join(rel)).is_ok_and(|m| m.is_file() && m.len() == size);
-        let unzipped = entries.iter().any(|e| e.1 == project && same(&e.1, e.2));
-        unzipped && entries.iter().all(|(_, rel, size)| !d.join(rel).exists() || same(rel, *size))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !d.exists() {
+                return true;
+            }
+            let same = |rel: &Path, size: u64| std::fs::metadata(d.join(rel)).is_ok_and(|m| m.is_file() && m.len() == size);
+            let unzipped = entries.iter().any(|e| e.1 == project && same(&e.1, e.2));
+            unzipped && entries.iter().all(|(_, rel, size)| !d.join(rel).exists() || same(rel, *size))
+        }
     })
 }
 
@@ -109,6 +127,25 @@ fn folder_for(base: &Path, stem: &str, entries: &[Entry], project: &Path) -> Opt
 /// its place, then moved in, so a stopped unzip leaves no part file under a real name.
 fn unzip_into<R: Read + io::Seek>(a: &mut zip::ZipArchive<R>, entries: &[Entry], dest: &Path, done: &AtomicU64) -> Result<(), String> {
     let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = os_paths::vfs::create_dir_all(dest);
+        for (i, rel, size) in entries {
+            let out = dest.join(rel);
+            if os_paths::vfs::len_exact(&out) == Some(*size) {
+                done.fetch_add(*size, Ordering::Relaxed);
+                continue;
+            }
+            let mut f = a.by_index(*i).map_err(|e| err(rel, &e))?;
+            let mut buf = Vec::with_capacity(*size as usize);
+            f.read_to_end(&mut buf).map_err(|e| err(&out, &e))?;
+            done.fetch_add(buf.len() as u64, Ordering::Relaxed);
+            os_paths::vfs::write(&out, buf);
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     std::fs::create_dir_all(dest).map_err(|e| err(dest, &e))?;
     for (i, rel, size) in entries {
         let out = dest.join(rel);
@@ -130,6 +167,7 @@ fn unzip_into<R: Read + io::Seek>(a: &mut zip::ZipArchive<R>, entries: &[Entry],
         }
     }
     Ok(())
+    }
 }
 
 /// Copies `r` into `w`, counting the bytes into `done`.
@@ -167,7 +205,8 @@ impl Pack {
         for ch in &mut p.channels {
             let Some(stored) = ch.sample_path.clone().filter(|s| !s.trim().is_empty()) else { continue };
             let real = PathBuf::from(crate::plugins::resolve_sample(st, &stored));
-            if !real.is_file() {
+            let exists = if cfg!(target_arch = "wasm32") { os_paths::vfs::exists(&real) } else { real.is_file() };
+            if !exists {
                 self.missing.push(file_name(&stored).to_string());
                 continue;
             }
@@ -204,6 +243,9 @@ impl Pack {
 pub fn write_zip(zip: &Path, flp: &[u8], pack: &Pack, done: &AtomicU64, total: &AtomicU64) -> Result<(), String> {
     use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
+    #[cfg(target_arch = "wasm32")]
+    let sizes: Vec<u64> = pack.files.iter().map(|(f, _)| os_paths::vfs::len(f).unwrap_or(0)).collect();
+    #[cfg(not(target_arch = "wasm32"))]
     let sizes: Vec<u64> = pack.files.iter().map(|(f, _)| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
     total.store(flp.len() as u64 + sizes.iter().sum::<u64>(), Ordering::Relaxed);
     let options = |name: &str, size: u64| {
@@ -212,6 +254,25 @@ pub fn write_zip(zip: &Path, flp: &[u8], pack: &Pack, done: &AtomicU64, total: &
             .compression_method(if stored { CompressionMethod::Stored } else { CompressionMethod::Deflated })
             .large_file(size >= u64::from(u32::MAX))
     };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        w.start_file(pack.project.as_str(), options(&pack.project, flp.len() as u64)).map_err(|e| e.to_string())?;
+        w.write_all(flp).map_err(|e| e.to_string())?;
+        done.fetch_add(flp.len() as u64, Ordering::Relaxed);
+        for ((file, name), size) in pack.files.iter().zip(&sizes) {
+            let bytes = os_paths::vfs::read_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            w.start_file(name.as_str(), options(name, *size)).map_err(|e| e.to_string())?;
+            w.write_all(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+        let cur = w.finish().map_err(|e| e.to_string())?;
+        os_paths::vfs::write(zip, cur.into_inner());
+        os_paths::vfs::queue_download(zip);
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let mut part = zip.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -233,6 +294,7 @@ pub fn write_zip(zip: &Path, flp: &[u8], pack: &Pack, done: &AtomicU64, total: &
         let _ = std::fs::remove_file(&part);
     }
     r
+    }
 }
 
 // --- Both ---

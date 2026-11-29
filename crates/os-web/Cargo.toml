@@ -1,0 +1,16 @@
+[package]
+name = "os-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os-paths.workspace = true
+lemonstudio = { path = "../lemonstudio", default-features = false, features = ["web"] }
+os-session = { path = "../os-session", default-features = false }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["console", "Window", "Document", "Element"] }

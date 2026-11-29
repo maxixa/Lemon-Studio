@@ -13,7 +13,8 @@
 //! Exits 1 when an editor did not fit or a plugin did not open.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use objc2_app_kit::NSView;
 use winit::application::ApplicationHandler;

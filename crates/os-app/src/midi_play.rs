@@ -9,7 +9,8 @@
 //! of the devices (`Page`) and what master sync sends (`App::midi_out_tick`).
 // spec: ui/midi-settings.md
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::app::App;
 use crate::session::Session;

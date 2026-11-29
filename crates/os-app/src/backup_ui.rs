@@ -6,7 +6,8 @@
 
 #![allow(unused_imports)]
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use os_model::Project; // This code is a part of L e m o n S t u d i o.
 use crate::app::App;

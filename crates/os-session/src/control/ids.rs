@@ -249,10 +249,10 @@ mod tests {
             let Some(mut p) = std::fs::read(path).ok().and_then(|b| os_flp::FlpFile::parse(&b).ok()).and_then(|f| os_flp::project::load(&f).ok()) else { continue };
             let notes: usize = p.patterns.iter().map(|q| q.notes.len()).sum();
             let mut ids = Ids::default();
-            let t = std::time::Instant::now();
+            let t = web_time::Instant::now();
             settle(&mut ids, &mut p);
             let first = t.elapsed();
-            let t = std::time::Instant::now();
+            let t = web_time::Instant::now();
             settle(&mut ids, &mut p);
             println!("{notes:>7} notes  first {first:>10.2?}  again {:>10.2?}  {path}", t.elapsed());
         }

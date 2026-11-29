@@ -19,7 +19,8 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// The largest the log grows before it is rotated.
 const CAP: u64 = 256 * 1024;
@@ -161,7 +162,7 @@ impl Drops {
 pub struct Watch {
     seen: Drops,
     demoted: usize,
-    last: Option<std::time::Instant>,
+    last: Option<web_time::Instant>,
 }
 
 impl Watch {
@@ -178,7 +179,7 @@ impl Watch {
         }
         self.seen = now;
         self.demoted = demoted;
-        self.last = Some(std::time::Instant::now());
+        self.last = Some(web_time::Instant::now());
         let state = |s: Option<bool>| match s {
             Some(true) => "real-time",
             Some(false) => "normal priority",

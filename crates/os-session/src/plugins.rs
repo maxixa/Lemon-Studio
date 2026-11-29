@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use os_host::{Descriptor, Library, SharedPlugin};
 use os_engine::{SharedEffect, SharedInstrument};
@@ -240,7 +241,7 @@ pub struct Plugins {
     /// The preset file each instance last loaded or saved (spec: plugins/presets.md), by `hosted` key.
     pub presets: BTreeMap<usize, PathBuf>,
     /// Presets dropped where a new instance is being made: they load once it is hosted (`presets::pending_tick`).
-    pub preset_waits: Vec<(usize, PathBuf, std::time::Instant)>,
+    pub preset_waits: Vec<(usize, PathBuf, web_time::Instant)>,
     /// Plugins (uids) whose file the last scan no longer found: not listed, kept so indices stay valid.
     pub missing: HashSet<String>,
     /// The file and stamp each found plugin was listed from (uid -> path, size, time): an unchanged file keeps its
@@ -278,7 +279,7 @@ pub struct Plugins {
     pub native_failed: Vec<usize>,
     /// While a project loads: when the plugin hosts stop for this tick (`host_plugins`), and whether one stopped with
     /// instances left to start.
-    pub host_deadline: Option<std::time::Instant>,
+    pub host_deadline: Option<web_time::Instant>,
     pub host_more: bool,
     /// Plugins the project names that are not installed or did not start (`project_plugins::sync_wrapped`,
     /// `host_native`), each once: the missing files box lists them.
@@ -299,7 +300,7 @@ impl Plugins {
             #[cfg(target_os = "linux")]
             let t0 = crate::dropout_log::Hold::start();
             #[cfg(not(target_os = "linux"))]
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             h.seen = look.unwrap_or(h.seen);
             // A crash stopped it (spec: plugins/plugin-formats.md, "Crash containment"): said once, window closed.
             if let (Some(code), false) = (p.stopped(), h.stop_told) {
@@ -350,7 +351,7 @@ impl Plugins {
 
     /// While a project loads, the hosting of this tick is over (`host_deadline`): it goes on at the next.
     pub fn past_deadline(&mut self) -> bool {
-        let past = self.host_deadline.is_some_and(|d| std::time::Instant::now() >= d);
+        let past = self.host_deadline.is_some_and(|d| web_time::Instant::now() >= d);
         self.host_more |= past;
         past
     }

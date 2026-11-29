@@ -113,11 +113,13 @@ pub struct PianoState {
     /// The grid / event panel split (a program setting, spec: ui/event-panel-splitter.md).
     pub split: crate::piano_split::Split,
     /// Last press on the splitter, for its double click.
-    pub split_click: Option<std::time::Instant>,
+    pub split_click: Option<web_time::Instant>,
     /// Whether the window was shown at the last tick (`None` = not yet seen), to notice it opening ([`open_tick`]).
     pub was_shown: Option<bool>,
     /// The magnet button's setting (spec: ui/piano-snap.md): a program setting, kept in the user folder (crate::snap).
     pub snap: crate::snap::EditorSnap,
+    #[cfg(target_arch = "wasm32")]
+    pub ramp_line: Option<(f32, f32, f32, f32)>,
     sel: Vec<usize>,
     sel_key: (u16, u16),
 }
@@ -148,6 +150,8 @@ impl Default for PianoState {
             split_click: None,
             was_shown: None,
             snap: crate::snap::EditorSnap::default(),
+            #[cfg(target_arch = "wasm32")]
+            ramp_line: None,
             sel: Vec::new(),
             sel_key: (0, 0),
         }

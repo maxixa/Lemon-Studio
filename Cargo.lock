@@ -626,7 +626,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -2001,6 +2003,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 
@@ -2120,6 +2123,7 @@ dependencies = [
  "os-ui",
  "serde_json",
  "tiny-skia",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 
@@ -2138,6 +2142,7 @@ dependencies = [
  "os-ui",
  "rfd",
  "tiny-skia",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 
@@ -2149,6 +2154,7 @@ dependencies = [
  "os-dsp",
  "os-engine",
  "os-hostlink",
+ "os-paths",
  "os-plugkit",
  "os-theme",
  "os-ui",
@@ -2247,6 +2253,7 @@ dependencies = [
  "lemon-parametric-eq-2",
  "lemon-sampler",
  "libc",
+ "nih_plug",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -2270,6 +2277,9 @@ dependencies = [
  "smith",
  "softbuffer",
  "tiny-skia",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
  "windows-sys 0.61.2",
  "winit",
  "x11rb",
@@ -2543,7 +2553,6 @@ dependencies = [
 [[package]]
 name = "nih_plug"
 version = "0.0.0"
-source = "git+https://github.com/robbert-vdh/nih-plug.git#de421011f41a6d10fc8c7a6084e4f4dee0143683"
 dependencies = [
  "anyhow",
  "anymap3",
@@ -2573,7 +2582,6 @@ dependencies = [
 [[package]]
 name = "nih_plug_derive"
 version = "0.1.0"
-source = "git+https://github.com/robbert-vdh/nih-plug.git#de421011f41a6d10fc8c7a6084e4f4dee0143683"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3131,6 +3139,7 @@ dependencies = [
  "tesla",
  "tiny-skia",
  "vorbis_rs",
+ "web-time",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -3169,9 +3178,11 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "os-dsp",
  "os-model",
+ "os-paths",
  "symphonia",
  "symphonia-codec-wavpack",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -3191,6 +3202,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "os-engine",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 
@@ -3257,6 +3269,7 @@ dependencies = [
  "os-hostlink",
  "os-theme",
  "os-ui",
+ "web-time",
  "windows-sys 0.61.2",
  "x11rb",
 ]
@@ -3318,6 +3331,7 @@ dependencies = [
  "os-paths",
  "os-vst2",
  "os-vst3",
+ "oxideav-vorbis",
  "press",
  "pulp-filter",
  "pulseaudio",
@@ -3326,6 +3340,7 @@ dependencies = [
  "smith",
  "tesla",
  "vorbis_rs",
+ "web-time",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus",
@@ -3386,12 +3401,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-web"
+version = "0.0.1"
+dependencies = [
+ "js-sys",
+ "lemonstudio",
+ "os-paths",
+ "os-session",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "oxideav-core"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce90bfbe978dfc46d0c98d137b7c4566ac8eaae8c9209585eb53a8aedb0ef53c"
+dependencies = [
+ "bytemuck",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxideav-ogg"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2f64e5e8b7ca99ce6e7ad4cab064cd554d1c4c1161eea015cbcb12b9c5ced0d"
+dependencies = [
+ "oxideav-core",
+]
+
+[[package]]
+name = "oxideav-vorbis"
+version = "0.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08878d1ec255f403363cad0a42273cbea90c01b817d49e45ad8ec13416b9e913"
+dependencies = [
+ "oxideav-core",
+ "oxideav-ogg",
 ]
 
 [[package]]

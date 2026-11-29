@@ -64,6 +64,7 @@ stock-drum-sampler = ["dep:lemon-drum-sampler"]
 stock-soundfont = ["dep:lemon-soundfont"]
 
 [dependencies]
+web-time.workspace = true
 os-model.workspace = true
 os-dsp.workspace = true
 os-flp.workspace = true
@@ -139,3 +140,7 @@ zbus = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
+oxideav-vorbis = "0.0.12"

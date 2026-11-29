@@ -43,7 +43,7 @@ fn new_token() -> String {
     use std::hash::{BuildHasher, Hasher};
     let half = || {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        h.write_u128(web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
         h.finish()
     };
     format!("{:016x}{:016x}", half(), half())
@@ -253,7 +253,7 @@ pub fn serve_tick(ses: &mut crate::session::Session) {
     }
     crate::project_io::host_tick(ses);
     crate::midi_notes::tick_headless(ses);
-    if let Some(e) = crate::backup::tick_headless(ses, std::time::Instant::now()) {
+    if let Some(e) = crate::backup::tick_headless(ses, web_time::Instant::now()) {
         eprintln!("Lemon Studio: {e}");
     }
     crate::edit::playlist::follow_audio(ses);

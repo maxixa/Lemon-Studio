@@ -15,7 +15,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[cfg(feature = "device")]
 use cpal::traits::{DeviceTrait, StreamTrait};

@@ -6,7 +6,8 @@
 //! The interface's side of `crate::project_info` (step 9: the session's side stays there).
 
 #![allow(unused_imports)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use os_model::{Project, WorkTime};
 use os_ui::{Color, Font, Rect};
 use crate::keys::{Key, NamedKey};
@@ -148,6 +149,12 @@ impl App {
     /// Whether an Info box has the keyboard (held keys repeat in it).
     pub fn info_editing(&self) -> bool {
         self.state.settings.info_edit.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn commit_info_edit(&mut self) {
+        accept_info(&mut self.state);
+        self.invalidate();
     }
 
     /// The genre button was clicked: the genre menu under its left edge (`x`, `y`: the button's bottom left), "(none)"

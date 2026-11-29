@@ -45,7 +45,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::device::{DeviceInfo, OutputDevice, Source};
 use os_engine::{Engine, PlayMode, SampleLibrary, SharedEffect, SharedInstrument};
@@ -591,6 +592,7 @@ pub struct Transport {
     instruments: Instruments,
     shared: Arc<Shared>,
     /// The audio thread: joined when the transport goes (see `Drop`).
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<std::thread::JoinHandle<()>>,
     /// The session's settings (`Session::new` gives it them): a start reads "Play truncated notes on transport" and
     /// "Reset plugins on transport" there (`Starts::from_prefs`).
@@ -604,18 +606,26 @@ impl Transport {
         let instruments: Instruments = Arc::new(Mutex::new(Hosts::default()));
         let shared = Arc::new(Shared { sounding: Mutex::new(Vec::with_capacity(256)), ..Shared::default() });
         let s = shared.clone();
-        let thread = std::thread::Builder::new()
-            .name("openstudio-audio".into())
-            .spawn({
-                let latest = latest.clone();
-                let inst = instruments.clone();
-                move || {
-                    crate::device::init_thread();
-                    audio_thread(rx, s, latest, inst, host_library(factory))
-                }
-            })
-            .expect("spawn audio thread");
-        Transport { tx, latest, sent: Mutex::new(None), updates: Default::default(), instruments, shared, thread: Some(thread), settings: Default::default() }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let thread = std::thread::Builder::new()
+                .name("openstudio-audio".into())
+                .spawn({
+                    let latest = latest.clone();
+                    let inst = instruments.clone();
+                    move || {
+                        crate::device::init_thread();
+                        audio_thread(rx, s, latest, inst, host_library(factory))
+                    }
+                })
+                .expect("spawn audio thread");
+            Transport { tx, latest, sent: Mutex::new(None), updates: Default::default(), instruments, shared, thread: Some(thread), settings: Default::default() }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_register_audio(s, latest.clone(), instruments.clone(), host_library(factory), rx);
+            Transport { tx, latest, sent: Mutex::new(None), updates: Default::default(), instruments, shared, settings: Default::default() }
+        }
     }
 
     /// Hosted generator plugins by rack row; playing engines pick them up at once.
@@ -1458,6 +1468,7 @@ impl Drop for Transport {
     fn drop(&mut self) {
         // The audio thread ends when its command channel closes.
         drop(std::mem::replace(&mut self.tx, mpsc::channel().0));
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1467,34 +1478,47 @@ impl Drop for Transport {
 /// A stream's feeder thread: woken by the device callback after each block; stopped and joined when dropped.
 struct FeedThread {
     stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FeedThread {
-    fn spawn(mut feeder: Feeder) -> FeedThread {
+    fn spawn(#[allow(unused_mut)] mut feeder: Feeder) -> FeedThread {
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::Builder::new()
-            .name("lemonstudio-feeder".into())
-            .spawn({
-                let stop = stop.clone();
-                move || {
-                    raise_feeder_priority();
-                    while !stop.load(Ordering::Acquire) {
-                        feeder.fill(0);
-                        std::thread::park_timeout(Duration::from_millis(5));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handle = std::thread::Builder::new()
+                .name("lemonstudio-feeder".into())
+                .spawn({
+                    let stop = stop.clone();
+                    move || {
+                        raise_feeder_priority();
+                        while !stop.load(Ordering::Acquire) {
+                            feeder.fill(0);
+                            std::thread::park_timeout(Duration::from_millis(5));
+                        }
                     }
-                }
-            })
-            .expect("spawn feeder thread");
-        FeedThread { stop, handle: Some(handle) }
+                })
+                .expect("spawn feeder thread");
+            FeedThread { stop, handle: Some(handle) }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            WASM_FEEDERS.with(|list| list.borrow_mut().push((stop.clone(), feeder)));
+            FeedThread { stop }
+        }
     }
 
     fn thread(&self) -> Option<std::thread::Thread> {
-        self.handle.as_ref().map(|h| h.thread().clone())
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.handle.as_ref().map(|h| h.thread().clone()) }
+        #[cfg(target_arch = "wasm32")]
+        { None }
     }
 
     /// Renders now (a live note arrived).
     fn wake(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(h) = &self.handle {
             h.thread().unpark();
         }
@@ -1504,6 +1528,7 @@ impl FeedThread {
 impl Drop for FeedThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(h) = self.handle.take() {
             h.thread().unpark();
             let _ = h.join();
@@ -1742,8 +1767,8 @@ struct Audio {
     device: OutputDevice,
 }
 
-fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, latest: Arc<Mutex<Option<Project>>>, inst: Instruments, library: SampleLibrary) {
-    let mut a = Audio {
+fn make_audio(shared: Arc<Shared>, latest: Arc<Mutex<Option<Project>>>, inst: Instruments, library: SampleLibrary) -> Audio {
+    Audio {
         shared,
         latest,
         inst,
@@ -1765,7 +1790,76 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, latest: Arc<Mutex<Option
         lost: None,
         open_asio: (!HEADLESS.load(Ordering::Acquire)).then(|| (Instant::now(), 0)),
         device: OutputDevice::default(),
-    };
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+std::thread_local! {
+    static WASM_AUDIO: std::cell::RefCell<Vec<(Audio, Receiver<Cmd>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WASM_FEEDERS: std::cell::RefCell<Vec<(Arc<AtomicBool>, Feeder)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_register_audio(shared: Arc<Shared>, latest: Arc<Mutex<Option<Project>>>, inst: Instruments, library: SampleLibrary, rx: Receiver<Cmd>) {
+    let a = make_audio(shared, latest, inst, library);
+    WASM_AUDIO.with(|list| list.borrow_mut().push((a, rx)));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn wasm_reopen(rate: u32) {
+    let mut audio = WASM_AUDIO.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    for (a, _) in audio.iter_mut() {
+        a.reopen();
+        a.shared.sample_rate.store(rate, Ordering::Relaxed);
+        a.after();
+    }
+    WASM_AUDIO.with(|list| {
+        let mut slot = list.borrow_mut();
+        audio.append(&mut *slot);
+        *slot = audio;
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn wasm_tick() {
+    crate::device::pump();
+    let mut audio = WASM_AUDIO.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    audio.retain_mut(|(a, rx)| loop {
+        match rx.try_recv() {
+            Ok(cmd) => {
+                a.command(cmd);
+                a.after();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                a.after();
+                return true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+        }
+    });
+    WASM_AUDIO.with(|list| {
+        let mut slot = list.borrow_mut();
+        audio.append(&mut *slot);
+        *slot = audio;
+    });
+    let mut feeders = WASM_FEEDERS.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    feeders.retain_mut(|(stop, feeder)| {
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        feeder.fill(0);
+        true
+    });
+    WASM_FEEDERS.with(|list| {
+        let mut slot = list.borrow_mut();
+        feeders.append(&mut *slot);
+        *slot = feeders;
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>, latest: Arc<Mutex<Option<Project>>>, inst: Instruments, library: SampleLibrary) {
+    let mut a = make_audio(shared, latest, inst, library);
     // OS_DEBUG: how far playback renders ahead of the device, every 2 s.
     let debug = std::env::var_os("OS_DEBUG").is_some();
     let mut logged = Instant::now();

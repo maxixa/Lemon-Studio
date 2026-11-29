@@ -330,7 +330,11 @@ pub fn watch_windows(now: bool) {
 mod windows {
     use super::*;
     use std::cell::Cell;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::Instant;
+    #[cfg(target_arch = "wasm32")]
+    use web_time::Instant;
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;

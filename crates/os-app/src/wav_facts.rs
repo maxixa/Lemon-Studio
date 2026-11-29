@@ -26,6 +26,10 @@ const MAX_BODY: u32 = 1 << 20;
 
 /// The facts of the WAV file at `path`; an unreadable file or another format has none.
 pub fn read(path: &Path) -> WavFacts {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(b) = os_paths::vfs::read(path) {
+        return of(std::io::BufReader::new(std::io::Cursor::new(b))).unwrap_or_default();
+    }
     std::fs::File::open(path).ok().and_then(|f| of(std::io::BufReader::new(f))).unwrap_or_default()
 }
 

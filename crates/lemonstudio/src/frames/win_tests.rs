@@ -14,7 +14,8 @@ use os_host::{Library, SharedPlugin};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
@@ -1663,7 +1664,7 @@ fn native_generator_from_the_rack_menu_plays_in_an_export() {
     a.state.session.project.get_mut().patterns[0].notes = vec![os_model::Note { length: 96, key: 60, ..os_model::Note::step(channel, 0) }];
     let path = std::env::temp_dir().join(format!("openstudio-native-gen-{}.wav", std::process::id()));
     a.state.session.transport.export(&a.state.session.project, os_engine::PlayMode::Pattern(1), 48000, os_app::export::Job::wav(&path));
-    let t0 = std::time::Instant::now();
+    let t0 = web_time::Instant::now();
     let secs = loop {
         match a.state.session.transport.export_status() {
             os_app::transport::Export::Done(r) => break r.expect("export").0,

@@ -722,6 +722,13 @@ fn velocity_panel(ui: &mut Ui, s: &State, l: &Layout, g: &Geom, notes: &[Note], 
         ui.c.fill_circle(x + 1.0, top + 0.5, 3.5, stem);
         ui.c.fill_circle(x + 1.0, top + 0.5, 2.5, dot);
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Some((x0, y0, x1, y1)) = s.piano.ramp_line {
+        let col = ui.t.h(0xf0b443);
+        ui.c.line(x0, y0, x1, y1, 2.0, col);
+        ui.c.fill_circle(x0, y0, 4.0, col);
+        ui.c.fill_circle(x1, y1, 4.0, col);
+    }
     ui.c.pop_clip();
 }
 

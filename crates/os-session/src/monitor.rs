@@ -12,7 +12,8 @@
 // spec: ui/main-window.md (monitor group), ui/monitor.md
 
 use std::f32::consts::PI;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::transport::MAX_FFT;
 

@@ -97,3 +97,25 @@ pub mod typein;
 pub mod user_dir;
 pub mod version;
 pub mod zipped;
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_tick() {
+    transport::wasm_tick();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_render(out: &mut [f32]) -> bool {
+    transport::wasm_tick();
+    device::wasm_render(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_set_audio_rate(rate: u32) {
+    let rate = rate.clamp(8_000, 384_000);
+    let prev = device::sim::config().unwrap_or(device::sim::STANDARD);
+    if prev.rate == rate {
+        return;
+    }
+    device::sim::set(Some(device::sim::Config { block: prev.block, rate }));
+    transport::wasm_reopen(rate);
+}

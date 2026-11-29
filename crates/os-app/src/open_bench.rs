@@ -7,7 +7,8 @@
 //!
 //! `OS_OPEN_BENCH=<project.flp or .zip> cargo test -p os-app --lib open_load -- --ignored --nocapture`
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use os_ui::Canvas;
 

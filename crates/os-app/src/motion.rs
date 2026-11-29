@@ -13,7 +13,8 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use os_model::Clip;
 use os_ui::{Canvas, Layer, Rect, Sprite};

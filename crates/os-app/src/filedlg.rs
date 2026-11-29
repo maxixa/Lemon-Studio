@@ -8,7 +8,8 @@
 
 use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
+use web_time::Instant;
 
 use os_ui::Rect;
 
@@ -184,7 +185,7 @@ impl FileDlg {
 
     /// The folder to start in (when it exists).
     pub fn start(mut self, dir: Option<&Path>) -> FileDlg {
-        self.start = dir.filter(|d| d.is_dir()).map(Path::to_path_buf);
+        self.start = dir.filter(|d| vfs_is_dir(d)).map(Path::to_path_buf);
         self
     }
 
@@ -201,8 +202,11 @@ impl FileDlg {
         if self.mode != Mode::Folder && !self.filters.is_empty() {
             self.filters.push(Filter::new("All files", &[]));
         }
-        let last = LAST.lock().ok().and_then(|l| l.iter().find(|(p, _)| *p == self.purpose).map(|(_, d)| d.clone())).filter(|d| d.is_dir());
-        let dir = self.start.clone().or(last).or_else(home).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }));
+        let last = LAST.lock().ok().and_then(|l| l.iter().find(|(p, _)| *p == self.purpose).map(|(_, d)| d.clone())).filter(|d| vfs_is_dir(d));
+        let dir = self.start.clone().or(last)
+            .or_else(|| if cfg!(target_arch = "wasm32") { os_paths::user_dir() } else { None })
+            .or_else(home)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }));
         self.places = places(self.start.as_deref());
         self.show(dir);
         self
@@ -282,6 +286,18 @@ impl FileDlg {
         self.scroll = 0.0;
         self.last_click = None;
         let filter = self.chosen().cloned();
+        #[cfg(target_arch = "wasm32")]
+        {
+            for (name, dir, size) in os_paths::vfs::list_dir(&self.dir) {
+                if !dir && (self.mode == Mode::Folder || filter.as_ref().is_some_and(|f| !f.matches(&name))) {
+                    continue;
+                }
+                self.entries.push(Entry { name, dir, size, modified: None });
+            }
+            self.sort_entries();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         match std::fs::read_dir(&self.dir) {
             Err(e) => self.error = Some(e.to_string()),
             Ok(rd) => {
@@ -425,7 +441,7 @@ impl FileDlg {
     /// Enter in the path field: go to the folder typed.
     pub fn path_enter(&mut self) {
         let p = clean(&self.dir.join(expand(self.path.text.trim())));
-        if p.is_dir() {
+        if vfs_is_dir(&p) {
             self.go(p);
             self.focus = Focus::Name;
         } else {
@@ -450,7 +466,7 @@ impl FileDlg {
                 return Outcome::Done(self.dir.clone());
             }
             let p = clean(&self.dir.join(expand(&typed)));
-            return if p.is_dir() {
+            return if vfs_is_dir(&p) {
                 Outcome::Done(p)
             } else {
                 self.status = Some(format!("No folder {}", p.display()));
@@ -462,14 +478,14 @@ impl FileDlg {
         }
         let mut p = clean(&self.dir.join(expand(&typed)));
         // A folder typed (or "..") is opened.
-        if p.is_dir() {
+        if vfs_is_dir(&p) {
             self.go(p);
             self.name.set("");
             return Outcome::Stay;
         }
         match self.mode {
             Mode::Open => {
-                if p.is_file() {
+                if vfs_is_file(&p) {
                     Outcome::Done(p)
                 } else {
                     self.status = Some(format!("{typed} was not found"));
@@ -485,23 +501,24 @@ impl FileDlg {
                         p.set_file_name(format!("{n}.{}", f.exts[0]));
                     }
                 }
-                if !p.parent().is_some_and(Path::is_dir) {
+                if !p.parent().is_some_and(vfs_is_dir) {
                     self.status = Some(format!("No folder {}", p.parent().unwrap_or(&p).display()));
                     return Outcome::Stay;
                 }
-                if p.is_dir() {
+                if vfs_is_dir(&p) {
                     self.go(p);
                     return Outcome::Stay;
                 }
-                if p.exists() { Outcome::Replace(p) } else { Outcome::Done(p) }
+                if vfs_exists(&p) { Outcome::Replace(p) } else { Outcome::Done(p) }
             }
         }
     }
 
     /// New folder: "New folder", "New folder 2", ... in the folder shown, then selected.
     pub fn new_folder(&mut self) {
-        let Some(name) = (1..1000).map(|k| if k == 1 { "New folder".to_string() } else { format!("New folder {k}") }).find(|n| !self.dir.join(n).exists()) else { return };
-        match std::fs::create_dir(self.dir.join(&name)) {
+        let Some(name) = (1..1000).map(|k| if k == 1 { "New folder".to_string() } else { format!("New folder {k}") }).find(|n| !vfs_exists(&self.dir.join(n))) else { return };
+        let made = if cfg!(target_arch = "wasm32") { os_paths::vfs::create_dir_all(self.dir.join(&name)) } else { std::fs::create_dir(self.dir.join(&name)) };
+        match made {
             Ok(()) => {
                 self.reread();
                 if let Some(i) = self.entries.iter().position(|e| e.name == name) {
@@ -515,7 +532,7 @@ impl FileDlg {
 
     /// A file dropped on the window: a folder opens, a file's folder opens with the file selected.
     pub fn dropped(&mut self, p: &Path) {
-        if p.is_dir() {
+        if vfs_is_dir(p) {
             self.go(p.to_path_buf());
         } else if let Some(d) = p.parent().filter(|d| d.is_dir()) {
             self.go(d.to_path_buf());
@@ -687,6 +704,11 @@ fn user_dirs(home: Option<&Path>) -> Vec<(PlaceKind, &'static str, PathBuf)> {
         .collect()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn user_dirs(_home: Option<&Path>) -> Vec<(PlaceKind, &'static str, PathBuf)> {
+    Vec::new()
+}
+
 #[cfg(target_os = "macos")]
 fn user_dirs(home: Option<&Path>) -> Vec<(PlaceKind, &'static str, PathBuf)> {
     let Some(home) = home else { return Vec::new() };
@@ -711,6 +733,11 @@ fn drives() -> Vec<(String, PathBuf)> {
 }
 
 /// macOS: the start-up disk and the volumes.
+#[cfg(target_arch = "wasm32")]
+fn drives() -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
 #[cfg(target_os = "macos")]
 fn drives() -> Vec<(String, PathBuf)> {
     let mut v = vec![("Computer".to_string(), PathBuf::from("/"))];
@@ -809,4 +836,22 @@ mod tests {
         assert_eq!(f.sel.map(|i| f.entries[i].name.as_str()), Some("kit"), "the folder left is selected");
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+fn vfs_is_dir(p: &Path) -> bool {
+    os_paths::vfs::is_dir(p)
+}
+
+fn vfs_is_file(p: &Path) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    { os_paths::vfs::exists_exact(p) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { p.is_file() }
+}
+
+fn vfs_exists(p: &Path) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    { os_paths::vfs::exists_exact(p) || os_paths::vfs::is_dir(p) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { p.exists() }
 }

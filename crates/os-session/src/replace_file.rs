@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 /// Puts `bytes` in place of the file at `path` (or creates it). A symlink stays a link: the file it points to is
 /// replaced. The old file's permissions carry over.
 pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        os_paths::vfs::write(path, bytes.to_vec());
+        return Ok(());
+    }
     let target = if path.is_symlink() { std::fs::canonicalize(path)? } else { path.to_path_buf() };
     let tmp = beside(&target);
     let written = (|| {

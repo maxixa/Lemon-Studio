@@ -899,7 +899,7 @@ where
         let tid = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
         let seen = tid.clone();
         std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             while t0.elapsed() < std::time::Duration::from_secs(5) {
                 match seen.load(std::sync::atomic::Ordering::Acquire) {
                     0 => std::thread::sleep(std::time::Duration::from_millis(5)),
@@ -1123,7 +1123,7 @@ mod tests {
         let (src, _, blocks) = level(0.0);
         // The sound server lets go of an idle card after some seconds (it is busy until then).
         let mut src = Some(src);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         while let Err(e) = d.open() {
             assert!(t0.elapsed() < std::time::Duration::from_secs(15), "opens on ALSA: {e}");
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -1212,4 +1212,9 @@ mod tests {
         assert_eq!(o.info.instead.as_deref(), Some(want.as_str()));
         assert_eq!(o.note.as_deref(), Some(want.as_str()), "told once");
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_render(out: &mut [f32]) -> bool {
+    sim::render_block(out)
 }

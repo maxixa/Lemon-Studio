@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-visual" />
+  <title>Lemon Studio (Web)</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <meta name="theme-color" content="#181a1f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #181a1f; overscroll-behavior: none;
+    }
+    #lemon-canvas {
+      display: block; width: 100vw; height: 100vh; outline: none;
+      touch-action: none; -webkit-user-select: none; user-select: none;
+    }
+    #toolbar-container {
+      position: fixed; top: 6px; right: 6px; z-index: 9999;
+      display: flex; gap: 4px; align-items: center;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    #toolbar-container.collapsed #top-bar {
+      display: none;
+    }
+    #top-bar {
+      display: flex; gap: 5px; align-items: center;
+      background: rgba(20, 22, 27, 0.92); padding: 3px 6px;
+      border: 1px solid #3d4250; border-radius: 7px;
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    }
+    .bar-btn, .bar-select {
+      height: 26px; box-sizing: border-box;
+      padding: 0 8px; border: 1px solid #4a5060; border-radius: 5px;
+      background: rgba(30, 33, 40, 0.9); color: #e8ecf4;
+      font: 11px/24px system-ui, sans-serif; cursor: pointer; outline: none;
+    }
+    .bar-btn:active { background: #2f3442; }
+    .bar-btn.on { border-color: #6bc46d; color: #a7f3a9; }
+    .bar-btn.warn { border-color: #e6a83c; color: #ffe3a8; }
+    .bar-btn.drop { border-color: #e06464; color: #ffd0d0; background: rgba(65, 22, 22, 0.9); }
+    .midi-led {
+      display: inline-block; width: 7px; height: 7px; margin-right: 5px;
+      border-radius: 50%; background: #4a5163; vertical-align: middle;
+      transition: background 0.08s ease, box-shadow 0.08s ease;
+    }
+    .midi-led.ready { background: #458054; }
+    .midi-led.flash { background: #7dff9d; box-shadow: 0 0 8px #7dff9d; }
+    .vfs-btn.rec { background: #6b2525; border-color: #d45b5b; color: #ffd9d9; }
+    #mic-rec-bar {
+      position: fixed; left: 50%; top: 44px; transform: translateX(-50%); z-index: 10002;
+      display: none; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px;
+      max-width: min(94vw, 430px); padding: 7px 10px; border-radius: 10px;
+      border: 1px solid #6b4c56; background: rgba(20, 22, 29, 0.97); color: #f0f4fc;
+      font: 600 12px/1 system-ui, sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,0.65);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    }
+    #mic-rec-bar.show { display: flex; }
+    .mic-meter {
+      width: 72px; height: 8px; border-radius: 999px; overflow: hidden;
+      background: #12141a; border: 1px solid #3c4252;
+    }
+    #mic-meter-fill {
+      width: 0%; height: 100%; background: linear-gradient(90deg, #55ba7d 0%, #f0b443 75%, #ff5b5b 100%);
+      transition: width 0.04s linear;
+    }
+    #toggle-bar-btn {
+      width: 26px; height: 26px; padding: 0;
+      border: 1px solid #3d4250; border-radius: 6px;
+      background: rgba(20, 22, 27, 0.82); color: #c4cad8;
+      font: 13px/24px system-ui, sans-serif; text-align: center;
+      cursor: pointer; outline: none;
+    }
+    #copy-btn { display: none; border-color: #8a4b4b; background: rgba(50, 20, 20, 0.92); color: #ffd4d4; }
+    @media (max-width: 720px) {
+      #toolbar-container { top: 4px; right: 4px; gap: 4px; }
+      #top-bar {
+        position: fixed; top: 34px; right: 4px; z-index: 9999;
+        flex-wrap: wrap; max-width: calc(100vw - 8px); justify-content: flex-end;
+        padding: 5px 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+      }
+      #audio-btn, #toggle-bar-btn { height: 24px; line-height: 22px; font-size: 11px; }
+    }
+    #dbg {
+      position: fixed; left: 8px; bottom: 8px; right: 8px; max-height: 45vh; overflow: auto;
+      z-index: 9998; margin: 0; padding: 8px; border-radius: 6px;
+      background: rgba(0, 0, 0, 0.82); color: #ff9c9c;
+      font: 11px/1.35 monospace; white-space: pre-wrap;
+      pointer-events: auto; user-select: text; -webkit-user-select: text;
+    }
+    #dbg:empty { display: none; }
+
+    #touch-bar {
+      position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 9999;
+      display: none; gap: 5px; align-items: center;
+      background: rgba(20, 22, 27, 0.92); padding: 4px 8px;
+      border: 1px solid #3d4250; border-radius: 9px;
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #touch-bar.show { display: flex; }
+    .touch-btn {
+      height: 30px; min-width: 38px; padding: 0 9px;
+      border: 1px solid #4a5060; border-radius: 6px;
+      background: #232732; color: #e8ecf4;
+      font: 600 12px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .touch-btn.active { background: #3b5898; border-color: #6b93e6; color: #fff; }
+    .touch-btn.rclick.oneshot {
+      background: #6b4c14; border-color: #f0b443; color: #ffe7b3;
+      box-shadow: 0 0 8px rgba(240, 180, 67, 0.45);
+    }
+    .touch-btn.rclick.latched {
+      background: #91411d; border-color: #ff7c43; color: #fff;
+      position: relative; padding-right: 14px;
+    }
+    .touch-btn.rclick.latched::after {
+      content: ""; position: absolute; top: 4px; right: 5px;
+      width: 5px; height: 5px; border-radius: 50%; background: #ffd089;
+    }
+
+    #author-bar {
+      position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 9998;
+      display: none; flex-wrap: wrap; justify-content: center; gap: 4px; align-items: center;
+      max-width: min(96vw, 560px);
+      background: rgba(20, 22, 27, 0.93); padding: 4px 6px;
+      border: 1px solid #3d4250; border-radius: 9px;
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #author-bar.show { display: flex; }
+    .auth-sep { width: 1px; height: 18px; background: #3b404e; margin: 0 2px; }
+    .auth-btn {
+      height: 26px; min-width: 28px; padding: 0 7px;
+      border: 1px solid #454b5c; border-radius: 5px;
+      background: #232732; color: #dce2ef;
+      font: 600 11px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .auth-btn.active { background: #3b5898; border-color: #6b93e6; color: #fff; }
+    .auth-btn.snap { background: #262e3d; border-color: #4f638a; color: #b7d2ff; }
+
+    #zoom-popover {
+      position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 10000;
+      display: none; flex-direction: column; gap: 7px;
+      width: min(92vw, 330px); box-sizing: border-box;
+      background: rgba(20, 22, 27, 0.96); padding: 9px 11px;
+      border: 1px solid #555e73; border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      touch-action: manipulation; user-select: none; -webkit-user-select: none;
+    }
+    #zoom-popover.show { display: flex; }
+    .zp-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font: 600 11px/1 system-ui, sans-serif; color: #b6bfd2;
+    }
+    .zp-row { display: flex; align-items: center; gap: 6px; }
+    .zp-lbl { width: 16px; font: 700 11px/1 system-ui, sans-serif; color: #9aa4ba; }
+    .zp-slider { flex: 1 1 auto; min-width: 0; accent-color: #6b93e6; height: 22px; }
+    .zp-btn {
+      height: 26px; min-width: 26px; padding: 0 7px;
+      border: 1px solid #4a5060; border-radius: 5px;
+      background: #262a36; color: #e8ecf4;
+      font: 600 12px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .zp-btn.on { background: #6b4c14; border-color: #f0b443; color: #ffe7b3; }
+
+    #touch-bar.custom-pos { transform: none; }
+    .tb-drag {
+      width: 20px; height: 30px; padding: 0; border: none; background: transparent;
+      color: #7d8699; font: 700 13px/30px system-ui, sans-serif;
+      cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    .tb-drag:active { cursor: grabbing; color: #c4ccde; }
+    .touch-btn.playing { background: #275b3d; border-color: #55ba7d; color: #caffde; }
+
+    #quick-drawer {
+      position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 9998;
+      display: none; flex-direction: column; gap: 5px;
+      max-width: min(96vw, 430px); box-sizing: border-box;
+      background: rgba(20, 22, 27, 0.95); padding: 6px 8px;
+      border: 1px solid #484f61; border-radius: 9px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #quick-drawer.show { display: flex; }
+    .qd-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; align-items: center; }
+    .qd-btn {
+      height: 26px; min-width: 32px; padding: 0 8px;
+      border: 1px solid #454b5c; border-radius: 5px;
+      background: #232732; color: #dce2ef;
+      font: 600 11px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .qd-btn.active { background: #3b5898; border-color: #6b93e6; color: #fff; }
+    .qd-btn.song { background: #2d5a3e; border-color: #55ba7d; color: #d5ffe3; }
+    .qd-btn.pat { background: #6b4c14; border-color: #e6a83c; color: #ffe9be; }
+
+    #hud-pill {
+      position: fixed; left: 50%; top: 10px; transform: translateX(-50%); z-index: 10001;
+      display: none; align-items: center; gap: 7px; max-width: min(86vw, 420px);
+      padding: 6px 12px; border-radius: 999px;
+      background: rgba(18, 21, 27, 0.94); border: 1px solid #59637a;
+      color: #f0f4fc; font: 600 12px/1.2 system-ui, sans-serif;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #hud-pill.show { display: flex; }
+    #hud-pill.fine { border-color: #f0b443; color: #ffe8ba; }
+    .hud-badge {
+      padding: 2px 6px; border-radius: 999px;
+      background: #6b4c14; color: #ffe8ba;
+      font: 700 10px/1 system-ui, sans-serif;
+    }
+    .touch-btn.hand.active { background: #2d6a62; border-color: #54c7b7; color: #d6fff9; }
+
+    #audio-resume-pill {
+      position: fixed; left: 50%; top: 38px; transform: translateX(-50%); z-index: 10002;
+      display: none; padding: 7px 14px; border-radius: 999px;
+      border: 1px solid #f0b443; background: rgba(74, 48, 12, 0.96); color: #ffe7b3;
+      font: 700 12px/1 system-ui, sans-serif; cursor: pointer;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+    }
+    #audio-resume-pill.show { display: block; }
+
+    #autosave-banner {
+      position: fixed; left: 50%; top: 72px; transform: translateX(-50%); z-index: 10001;
+      display: none; align-items: center; gap: 8px; max-width: min(94vw, 380px);
+      padding: 6px 10px; border-radius: 9px;
+      border: 1px solid #5972a6; background: rgba(20, 24, 34, 0.96); color: #e4ecfc;
+      font: 600 12px/1.2 system-ui, sans-serif;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    }
+    #autosave-banner.show { display: flex; }
+
+    #vfs-drawer {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 10003;
+      display: none; flex-direction: column; gap: 8px;
+      width: min(94vw, 440px); max-height: 76vh; box-sizing: border-box;
+      background: rgba(18, 20, 26, 0.98); padding: 10px 12px;
+      border: 1px solid #535c73; border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      color: #e8ecf4; font: 12px/1.3 system-ui, sans-serif;
+    }
+    #vfs-drawer.show { display: flex; }
+    .vfs-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .vfs-title { font: 700 13px/1 system-ui, sans-serif; color: #f0f4fc; }
+    .vfs-tabs { display: flex; gap: 5px; }
+    .vfs-tab {
+      flex: 1 1 0; height: 28px; border: 1px solid #454b5c; border-radius: 6px;
+      background: #222632; color: #c7d0e2; font: 600 11px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .vfs-tab.active { background: #3b5898; border-color: #6b93e6; color: #fff; }
+    .vfs-list {
+      flex: 1 1 auto; min-height: 120px; max-height: 50vh; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .vfs-empty { padding: 20px 8px; text-align: center; color: #8c96ab; }
+    .vfs-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 8px; border-radius: 7px; background: #232734; border: 1px solid #394052;
+    }
+    .vfs-meta { min-width: 0; flex: 1 1 auto; }
+    .vfs-name { font: 600 12px/1.2 system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .vfs-sub { font: 10px/1.2 system-ui, sans-serif; color: #95a0b8; margin-top: 2px; }
+    .vfs-acts { display: flex; gap: 4px; flex: 0 0 auto; }
+    .vfs-btn {
+      height: 26px; padding: 0 8px; border: 1px solid #4a5163; border-radius: 5px;
+      background: #2c3140; color: #e8ecf4; font: 600 11px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .vfs-btn.prim { background: #2d5a3e; border-color: #55ba7d; color: #d5ffe3; }
+    .vfs-btn.del { background: #5a2c2c; border-color: #a65858; color: #ffdcdc; }
+    .auth-extra { display: none; width: 100%; justify-content: center; flex-wrap: wrap; gap: 4px; padding-top: 3px; border-top: 1px solid #323746; }
+    .auth-extra.show { display: flex; }
+    .sel-bar {
+      display: none; width: 100%; justify-content: center; flex-wrap: wrap; gap: 4px;
+      padding-top: 3px; border-top: 1px solid #353f54;
+    }
+    .sel-bar.show { display: flex; }
+    .sel-cnt {
+      font: 700 10px/26px system-ui, sans-serif; color: #9db7ed; padding: 0 4px;
+    }
+    #chan-inspector {
+      position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 9999;
+      display: none; flex-direction: column; gap: 6px;
+      width: min(94vw, 370px); box-sizing: border-box;
+      background: rgba(18, 20, 27, 0.96); padding: 8px 10px;
+      border: 1px solid #50586e; border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.65);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      color: #e8ecf4; font: 600 11px/1 system-ui, sans-serif;
+      touch-action: manipulation; user-select: none; -webkit-user-select: none;
+    }
+    #chan-inspector.show { display: flex; }
+    .ci-row { display: flex; align-items: center; gap: 6px; }
+    .ci-title {
+      flex: 1 1 auto; min-width: 0; text-align: center; font: 700 12px/1.2 system-ui, sans-serif;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #f0f4fc;
+    }
+    .ci-lbl { width: 28px; color: #9aa4ba; font: 700 11px/1 system-ui, sans-serif; }
+    .ci-val { width: 68px; text-align: right; color: #c7d2e8; font: 600 10px/1 system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ci-slider { flex: 1 1 auto; min-width: 0; accent-color: #6b93e6; height: 22px; }
+    #lp-ring {
+      position: fixed; width: 58px; height: 58px; pointer-events: none; z-index: 10005;
+      transform: translate(-50%, -50%); display: none;
+    }
+    #lp-ring .lp-bg { fill: rgba(20, 24, 32, 0.35); stroke: rgba(255, 255, 255, 0.22); stroke-width: 4; }
+    #lp-ring .lp-arc {
+      fill: none; stroke: #f0b443; stroke-width: 4; stroke-linecap: round;
+      stroke-dasharray: 138.23; stroke-dashoffset: 138.23;
+      transform: rotate(-90deg); transform-origin: 28px 28px;
+    }
+    .qd-btn.rec.active { background: #8f2626; border-color: #ff5b5b; color: #ffd9d9; }
+    .qd-btn.metro.active { background: #2d6245; border-color: #62d18e; color: #d6ffe6; }
+    .qd-btn.tap.flash { background: #8f5c1a; border-color: #ffbd4a; color: #fff0cc; }
+
+    #keys-panel, #pads-panel {
+      position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 9999;
+      display: none; flex-direction: column; gap: 6px;
+      width: min(98vw, 560px); box-sizing: border-box;
+      background: rgba(18, 20, 26, 0.96); padding: 7px 8px;
+      border: 1px solid #4c5366; border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #keys-panel.show, #pads-panel.show { display: flex; }
+    .inst-head {
+      display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: space-between;
+    }
+    .inst-grp { display: flex; gap: 4px; align-items: center; }
+    .inst-sel, .inst-btn {
+      height: 24px; padding: 0 7px; border: 1px solid #4a5060; border-radius: 5px;
+      background: #252935; color: #e8ecf4; font: 600 11px/1 system-ui, sans-serif;
+    }
+    .inst-btn.active { background: #3b5898; border-color: #6b93e6; color: #fff; }
+    .inst-oct { font: 700 11px/1 system-ui, sans-serif; color: #b8c2d6; min-width: 28px; text-align: center; }
+
+    #keys-grid {
+      display: flex; gap: 3px; height: 96px; width: 100%; touch-action: none;
+    }
+    .piano-key {
+      flex: 1 1 0; min-width: 0; position: relative;
+      display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+      padding: 5px 2px 6px; border-radius: 5px;
+      border: 1px solid #444b5c; background: #262b38; color: #cfd6e6;
+      font: 600 10px/1 system-ui, sans-serif;
+    }
+    .piano-key.white { background: #313748; color: #eef2fa; }
+    .piano-key.black { background: #181b24; border-color: #353b4a; color: #9aa4ba; }
+    .piano-key.root { border-top: 3px solid #6b93e6; }
+    .piano-key.pressed { background: #3f69bd !important; border-color: #8cb5ff !important; color: #fff !important; }
+    .piano-key.sustained { box-shadow: inset 0 0 0 2px #f0b443; }
+
+    #pads-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
+      width: 100%; touch-action: none;
+    }
+    .drum-pad {
+      height: 46px; padding: 4px 6px; border-radius: 7px;
+      border: 1px solid #4d5569; border-bottom: 3px solid var(--pad-col, #556078);
+      background: #242936; color: #e8ecf4;
+      display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start;
+      overflow: hidden; text-align: left;
+    }
+    .drum-pad.hit { background: #3a558c !important; border-color: #88b2ff !important; transform: scale(0.97); }
+    .pad-idx { font: 700 9px/1 system-ui, sans-serif; color: #95a0b8; }
+    .pad-lbl {
+      width: 100%; font: 600 11px/1.1 system-ui, sans-serif;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    #mobile-text-bar {
+      position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 10000;
+      display: none; gap: 6px; align-items: center;
+      width: min(92vw, 440px); box-sizing: border-box;
+      background: rgba(20, 22, 27, 0.96); padding: 6px 8px;
+      border: 1px solid #596175; border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      touch-action: manipulation;
+    }
+    #mobile-text-bar.show { display: flex; }
+    .mtb-field {
+      flex: 1 1 auto; min-width: 0;
+      padding: 6px 9px; border: 1px solid #4f576a; border-radius: 6px;
+      background: #14161c; color: #f2f5fa;
+      font: 14px/1.3 system-ui, sans-serif; outline: none;
+    }
+    .mtb-field:focus { border-color: #6b93e6; }
+    #mobile-text-area { resize: none; min-height: 44px; max-height: 84px; }
+    .mtb-btn {
+      flex: 0 0 auto; height: 32px; min-width: 36px; padding: 0 10px;
+      border: 1px solid #4a5060; border-radius: 6px;
+      background: #282c38; color: #e8ecf4;
+      font: 600 13px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .mtb-btn.done { background: #2d6a45; border-color: #56b379; color: #fff; }
+    .mtb-btn.cancel { background: #5a2c2c; border-color: #a65858; color: #ffdcdc; }
+  </style>
+</head>
+<body>
+  <canvas id="lemon-canvas" tabindex="0"></canvas>
+  <div id="hud-pill"><span id="hud-text"></span><span id="hud-badge" class="hud-badge" style="display:none">FINE 0.25×</span></div>
+  <button id="audio-resume-pill">Audio Paused — Tap to Resume</button>
+  <div id="mic-rec-bar">
+    <span id="mic-status">Ready</span>
+    <div class="mic-meter"><div id="mic-meter-fill"></div></div>
+    <button id="mic-countin" class="vfs-btn" title="4-Beat Count-In">Count-in</button>
+    <button id="mic-depth" class="vfs-btn" title="WAV Bit Depth">16b</button>
+    <button id="mic-go" class="vfs-btn rec">● Record</button>
+    <button id="mic-cancel" class="vfs-btn">✕</button>
+  </div>
+  <div id="autosave-banner">
+    <span>Autosave found</span>
+    <button id="as-recover" class="vfs-btn prim">Recover</button>
+    <button id="as-dismiss" class="vfs-btn">Dismiss</button>
+  </div>
+  <div id="vfs-drawer">
+    <div class="vfs-head">
+      <span class="vfs-title">Files &amp; Samples</span>
+      <div class="vfs-acts">
+        <button id="vfs-rec" class="vfs-btn rec" title="Record Mic / Line-In Audio">🎙 Rec</button>
+        <button id="vfs-zip" class="vfs-btn" title="Export Zipped Loop Package (.zip)">📦 ZIP</button>
+        <button id="vfs-import" class="vfs-btn prim">+ Import</button>
+        <button id="vfs-close" class="vfs-btn">✕</button>
+      </div>
+    </div>
+    <div class="vfs-tabs">
+      <button class="vfs-tab active" data-vtab="projects">Projects</button>
+      <button class="vfs-tab" data-vtab="samples">Samples</button>
+      <button class="vfs-tab" data-vtab="exports">Exports</button>
+    </div>
+    <div id="vfs-list" class="vfs-list"></div>
+  </div>
+  <div id="toolbar-container">
+    <div id="top-bar">
+      <button id="copy-btn" class="bar-btn">Copy Log</button>
+      <button id="open-btn" class="bar-btn" title="Open .flp, sample, or .mid">Open</button>
+      <button id="export-btn" class="bar-btn" title="Download saved .flp from VFS">Save FLP</button>
+      <button id="export-zip-btn" class="bar-btn" title="Export zipped loop package (.zip)">Save ZIP</button>
+      <input id="file-input" type="file" multiple accept=".flp,.wav,.ogg,.mp3,.flac,.wv,.aiff,.mid,.midi,.zip" style="display:none" />
+      <select id="scale-select" class="bar-select" title="UI Scale">
+        <option value="10">10%</option>
+        <option value="20">20%</option>
+        <option value="25">25%</option>
+        <option value="30">30%</option>
+        <option value="35">35%</option>
+        <option value="40">40%</option>
+        <option value="50">50%</option>
+        <option value="60">60%</option>
+        <option value="70">70%</option>
+        <option value="75">75%</option>
+        <option value="80">80%</option>
+        <option value="90">90%</option>
+        <option value="100">100%</option>
+        <option value="125">125%</option>
+        <option value="150">150%</option>
+        <option value="200">200%</option>
+        <option value="0">Auto</option>
+      </select>
+      <button id="fit-btn" class="bar-btn" title="Fit interface width">Fit</button>
+      <select id="latency-select" class="bar-select" title="Audio Buffer / Latency">
+        <option value="low">Buf: 512</option>
+        <option value="balanced" selected>Buf: 1024</option>
+        <option value="safe">Buf: 2048</option>
+      </select>
+      <button id="midi-btn" class="bar-btn" title="Connect WebMIDI Hardware"><span id="midi-led" class="midi-led"></span>MIDI</button>
+      <select id="midi-select" class="bar-select" style="display:none" title="WebMIDI Input"></select>
+      <button id="touch-toggle-btn" class="bar-btn" title="Toggle mobile touch bar">Touch</button>
+    </div>
+    <button id="audio-btn" class="bar-btn">Enable Audio</button>
+    <button id="toggle-bar-btn" title="Toggle overlay controls">⚙</button>
+  </div>
+  
+  <div id="mobile-text-bar">
+    <input id="mobile-text-input" class="mtb-field" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="Type text..." />
+    <textarea id="mobile-text-area" class="mtb-field" rows="2" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Type comments..." style="display:none"></textarea>
+    <button id="mtb-done" class="mtb-btn done" title="Confirm (Enter)">↵</button>
+    <button id="mtb-cancel" class="mtb-btn cancel" title="Cancel (Esc)">✕</button>
+  </div>
+  <svg id="lp-ring" viewBox="0 0 56 56"><circle class="lp-bg" cx="28" cy="28" r="22"/><circle id="lp-arc" class="lp-arc" cx="28" cy="28" r="22"/></svg>
+  <div id="chan-inspector">
+    <div class="ci-row">
+      <button class="zp-btn" data-mact="chan:prev" title="Previous Channel">◀</button>
+      <span id="ci-name" class="ci-title">Channel 1</span>
+      <button class="zp-btn" data-mact="chan:next" title="Next Channel">▶</button>
+      <button id="ci-open" class="zp-btn" data-mact="chan:open" title="Open Channel / Plugin UI">UI</button>
+      <button id="ci-close" class="zp-btn">✕</button>
+    </div>
+    <div class="ci-row">
+      <span class="ci-lbl">Vol</span>
+      <input id="ci-vol" class="ci-slider" type="range" min="0" max="1000" value="781" />
+      <span id="ci-vol-val" class="ci-val">100%</span>
+    </div>
+    <div class="ci-row">
+      <span class="ci-lbl">Pan</span>
+      <input id="ci-pan" class="ci-slider" type="range" min="0" max="1000" value="500" />
+      <span id="ci-pan-val" class="ci-val">Center</span>
+    </div>
+    <div class="ci-row">
+      <span class="ci-lbl">Trk</span>
+      <button class="zp-btn" data-mact="chan:track:-1">−</button>
+      <span id="ci-trk" class="ci-val" style="text-align:center;width:44px">M</span>
+      <button class="zp-btn" data-mact="chan:track:1">+</button>
+      <span style="flex:1"></span>
+      <button id="ci-pre-dn" class="zp-btn" data-mact="chan:preset:-1" title="Previous Preset">◀</button>
+      <span id="ci-preset" class="ci-val" style="width:92px;text-align:center">Preset</span>
+      <button id="ci-pre-up" class="zp-btn" data-mact="chan:preset:1" title="Next Preset">▶</button>
+    </div>
+  </div>
+  <div id="zoom-popover">
+    <div class="zp-head">
+      <span id="zp-target">Zoom: Playlist</span>
+      <button id="zp-lp" class="zp-btn" title="Toggle Long-Press Right-Click">LP Off</button>
+    </div>
+    <div class="zp-row">
+      <span class="zp-lbl">H</span>
+      <button id="hz-minus" class="zp-btn">−</button>
+      <input id="hz-slider" class="zp-slider" type="range" min="0" max="1000" value="500" />
+      <button id="hz-plus" class="zp-btn">+</button>
+      <button id="hz-reset" class="zp-btn" title="Reset H Zoom">↺</button>
+    </div>
+    <div class="zp-row">
+      <span class="zp-lbl">V</span>
+      <button id="vz-minus" class="zp-btn">−</button>
+      <input id="vz-slider" class="zp-slider" type="range" min="0" max="1000" value="400" />
+      <button id="vz-plus" class="zp-btn">+</button>
+      <button id="vz-reset" class="zp-btn" title="Reset V Zoom">↺</button>
+    </div>
+  </div>
+  <div id="author-bar">
+    <button class="auth-btn" data-mact="tool:draw" title="Draw Tool">Draw</button>
+    <button class="auth-btn" data-mact="tool:select" title="Select / Box Tool">Sel</button>
+    <button class="auth-btn" data-mact="tool:slice" title="Slice Tool">Slice</button>
+    <button class="auth-btn" data-mact="tool:erase" title="Erase / Delete Tool">Del</button>
+    <span class="auth-sep"></span>
+    <button class="auth-btn" data-mact="duplicate" title="Duplicate (Ctrl+B)">Dup</button>
+    <button class="auth-btn" data-mact="quantize" title="Quantize (Ctrl+Q)">Q</button>
+    <button class="auth-btn" data-mact="oct_down" title="Octave / Track Down">Oct−</button>
+    <button class="auth-btn" data-mact="oct_up" title="Octave / Track Up">Oct+</button>
+    <button class="auth-btn" data-mact="nudge_left" title="Nudge Left">◀</button>
+    <button class="auth-btn" data-mact="nudge_right" title="Nudge Right">▶</button>
+    <button id="auth-snap" class="auth-btn snap" data-mact="cycle_snap" title="Cycle Snap Grid">Snap</button>
+    <button id="auth-more-btn" class="auth-btn" title="More Authoring Tools">More ▾</button>
+    <div id="auth-extra" class="auth-extra">
+      <button id="auth-resize" class="auth-btn" data-mact="toggle_resize_lock" title="Resize Lock (drag anywhere on note/clip to resize)">Resize</button>
+      <button id="auth-ramp" class="auth-btn" data-mact="toggle_vel_line" title="Velocity / CC Line Ramp Mode">Ramp</button>
+      <button id="auth-multisel" class="auth-btn" data-mact="toggle_multi_sel" title="Tap-Toggle Multi-Select">+Sel</button>
+      <button class="auth-btn" data-mact="piano:mute" title="Mute / Unmute Selection (Alt+M)">Mute</button>
+      <button class="auth-btn" data-mact="piano:glue" title="Glue Notes (Ctrl+G)">Glue</button>
+      <button class="auth-btn" data-mact="piano:legato" title="Legato (Ctrl+L)">Legato</button>
+      <button class="auth-btn" data-mact="piano:chop" title="Quick Chop (Ctrl+U)">Chop</button>
+    </div>
+    <div id="sel-quick-bar" class="sel-bar">
+      <span id="sel-cnt-lbl" class="sel-cnt">0 sel</span>
+      <button class="auth-btn" data-mact="sel:len:-1" title="Shorten by 1 snap step">Len−</button>
+      <button class="auth-btn" data-mact="sel:len:1" title="Lengthen by 1 snap step">Len+</button>
+      <button id="sel-semi-dn" class="auth-btn" data-mact="sel:semi:-1" title="Down 1 semitone / track">−1st</button>
+      <button id="sel-semi-up" class="auth-btn" data-mact="sel:semi:1" title="Up 1 semitone / track">+1st</button>
+      <button class="auth-btn sel-pr-only" data-mact="sel:vel:-10" title="Velocity -10">Vel−</button>
+      <button class="auth-btn sel-pr-only" data-mact="sel:vel:10" title="Velocity +10">Vel+</button>
+      <button class="auth-btn sel-pr-only" data-mact="sel:slide" title="Toggle Slide Note">Slide</button>
+      <button class="auth-btn sel-pr-only" data-mact="sel:porta" title="Toggle Portamento">Porta</button>
+      <button class="auth-btn sel-pl-only" data-mact="sel:unique" title="Make Unique" style="display:none">Unique</button>
+    </div>
+  </div>
+  <div id="quick-drawer">
+    <div class="qd-row">
+      <button id="qd-rec" class="qd-btn rec" data-mact="rec" title="Record (R)">● Rec</button>
+      <button id="qd-metro" class="qd-btn metro" data-mact="metro" title="Metronome (Ctrl+M)">Metro</button>
+      <button id="qd-tap" class="qd-btn tap" data-mact="tap_bpm" title="Tap BPM">Tap</button>
+      <button id="qd-mic" class="qd-btn rec" title="Record Mic / Line-In WAV">🎙 Mic</button>
+      <button id="qd-midi" class="qd-btn" title="WebMIDI Hardware Input">MIDI</button>
+    </div>
+    <div class="qd-row">
+      <button class="qd-btn" data-mact="win:pl" data-winbit="1" title="Playlist (F5)">PL</button>
+      <button class="qd-btn" data-mact="win:cr" data-winbit="2" title="Channel Rack (F6)">CR</button>
+      <button class="qd-btn" data-mact="win:pr" data-winbit="4" title="Piano Roll (F7)">PR</button>
+      <button class="qd-btn" data-mact="win:mx" data-winbit="8" title="Mixer (F9)">MX</button>
+      <span class="auth-sep"></span>
+      <button id="qd-patsong" class="qd-btn pat" data-mact="pat_song" title="Pattern / Song Mode (L)">PAT</button>
+    </div>
+    <div class="qd-row">
+      <button class="qd-btn" data-mact="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+      <button class="qd-btn" data-mact="edit:all" title="Select All (Ctrl+A)">All</button>
+      <button class="qd-btn" data-mact="edit:copy" title="Copy (Ctrl+C)">Copy</button>
+      <button class="qd-btn" data-mact="edit:paste" title="Paste (Ctrl+V)">Paste</button>
+      <button class="qd-btn" data-mact="edit:del" title="Delete (Del)">Del</button>
+      <button class="qd-btn" data-mact="edit:esc" title="Escape (Esc)">Esc</button>
+      <span class="auth-sep"></span>
+      <button id="qd-vib" class="qd-btn" title="Toggle Haptic Feedback">Vib</button>
+      <button id="qd-focus" class="qd-btn" data-mact="toggle_focus" title="Single-Focus Auto-Maximize & Window Clamping">Focus</button>
+      <button id="qd-fitrot" class="qd-btn" title="Auto-Fit Scale on Rotate">FitRot</button>
+    </div>
+  </div>
+  <div id="keys-panel">
+    <div class="inst-head">
+      <div class="inst-grp">
+        <select id="kp-scale" class="inst-sel" title="Scale Lock">
+          <option value="major">Major</option>
+          <option value="minor">Minor</option>
+          <option value="pent">Pent</option>
+          <option value="dorian">Dorian</option>
+          <option value="phrygian">Phrygian</option>
+          <option value="harm">HarmMin</option>
+          <option value="chrom">Chromatic</option>
+        </select>
+        <select id="kp-root" class="inst-sel" title="Root Note">
+          <option value="0">C</option><option value="1">C#</option><option value="2">D</option>
+          <option value="3">D#</option><option value="4">E</option><option value="5">F</option>
+          <option value="6">F#</option><option value="7">G</option><option value="8">G#</option>
+          <option value="9">A</option><option value="10">A#</option><option value="11">B</option>
+        </select>
+      </div>
+      <div class="inst-grp">
+        <button id="kp-oct-dn" class="inst-btn">◀</button>
+        <span id="kp-oct-lbl" class="inst-oct">C4</span>
+        <button id="kp-oct-up" class="inst-btn">▶</button>
+        <button id="kp-hold" class="inst-btn" title="Sustain / Hold Notes">Hold</button>
+        <button id="kp-close" class="inst-btn">✕</button>
+      </div>
+    </div>
+    <div id="keys-grid"></div>
+  </div>
+  <div id="pads-panel">
+    <div class="inst-head">
+      <div class="inst-grp">
+        <button id="pp-mode" class="inst-btn" title="Pad Mapping Mode">Auto (Rack)</button>
+        <button id="pp-vel" class="inst-btn active" title="Y-Position Velocity vs Fixed 110">Y-Vel</button>
+      </div>
+      <div class="inst-grp">
+        <button id="pp-close" class="inst-btn">✕</button>
+      </div>
+    </div>
+    <div id="pads-grid"></div>
+  </div>
+  <div id="touch-bar">
+    <button id="tb-drag" class="tb-drag" title="Drag bar (2x tap to reset)">⋮⋮</button>
+    <button id="tb-play" class="touch-btn" title="Play / Stop (Space)">▶/■</button>
+    <button id="tb-undo" class="touch-btn" title="Undo (Tap) / Redo (Hold)">↶</button>
+    <button id="tb-pan" class="touch-btn hand" title="1-Finger Pan / Scroll Mode">🖐</button>
+    <button id="tb-rclick" class="touch-btn rclick" title="Tap: 1-Shot R-Clk | 2x Tap or Hold: Lock">R-Clk</button>
+    <button id="tb-ctrl" class="touch-btn" title="Hold Ctrl">Ctrl</button>
+    <button id="tb-shift" class="touch-btn" title="Hold Shift">Shift</button>
+    <button id="tb-alt" class="touch-btn" title="Hold Alt">Alt</button>
+    <button id="tb-author" class="touch-btn" title="Toggle Authoring & Tool Strip">✎</button>
+    <button id="tb-keys" class="touch-btn" title="Scale-Locked Keyboard">🎹</button>
+    <button id="tb-pads" class="touch-btn" title="4x4 Drum Pads">🥁</button>
+    <button id="tb-zoom" class="touch-btn" title="H / V Zoom & Long-Press">🔍</button>
+    <button id="tb-mix" class="touch-btn" title="Selected Channel &amp; Mix Inspector">🎛</button>
+    <button id="tb-more" class="touch-btn" title="Views, Editing & Quick Controls">⋯</button>
+    <button id="tb-files" class="touch-btn" title="Files, Samples &amp; Exports">📁</button>
+    <button id="tb-kbd" class="touch-btn" title="Toggle Soft Keyboard">⌨</button>
+  </div>
+  <pre id="dbg"></pre>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -235,8 +235,13 @@ pub mod file_assoc;
 /// The UI's scale (device pixels per logical one) on a monitor whose own is `system`: Settings > General > Display >
 /// Main GUI scaling keeps it (System) or replaces it with a percentage (spec: ui/ui-scaling.md §1).
 pub fn gui_scale(system: f64) -> f64 {
-    let pct = prefs::choice(&prefs::MAIN_GUI_SCALING).strip_suffix('%').and_then(|p| p.parse::<f64>().ok());
-    pct.map_or(system, |p| p / 100.0)
+    let pct = settings_file::store()
+        .text("main_gui_scaling")
+        .as_deref()
+        .and_then(|s| s.strip_suffix('%'))
+        .and_then(|p| p.parse::<f64>().ok())
+        .or_else(|| prefs::choice(&prefs::MAIN_GUI_SCALING).strip_suffix('%').and_then(|p| p.parse::<f64>().ok()));
+    pct.map_or(system, |p| (p / 100.0).max(0.05))
 }
 
 /// The program's way to wake its event loop from any thread (`set_waker`); nothing until it sets one.

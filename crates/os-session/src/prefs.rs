@@ -87,7 +87,7 @@ pub struct Slider {
 pub const MAIN_GUI_SCALING: Combo = Combo {
     key: "main_gui_scaling",
     label: "Main GUI scaling",
-    choices: &["System", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
+    choices: &["System", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "75%", "80%", "90%", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
     default: 0,
 };
 
@@ -96,7 +96,7 @@ pub const MAIN_GUI_SCALING: Combo = Combo {
 pub const POPUPS_SCALING: Combo = Combo {
     key: "popups_scaling",
     label: "Pop-ups scaling",
-    choices: &["Main", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
+    choices: &["Main", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "75%", "80%", "90%", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
     default: 0,
 };
 
@@ -107,7 +107,7 @@ pub const POPUPS_SCALING: Combo = Combo {
 pub const TOOLBARS_SCALING: Combo = Combo {
     key: "toolbars_scaling",
     label: "Toolbars scaling",
-    choices: &["Main", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
+    choices: &["Main", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "75%", "80%", "90%", "100%", "125%", "150%", "175%", "200%", "250%", "300%", "350%", "400%"],
     default: 0,
 };
 

@@ -114,7 +114,7 @@ impl App {
         let s = &mut self.state;
         let tps = crate::score_log_ui::ticks_per_second(s);
         let channels: Vec<u16> = s.session.project.channels.iter().map(|c| c.index).collect();
-        let mut new = s.session.rec.log.notes(minutes, std::time::Instant::now(), tps);
+        let mut new = s.session.rec.log.notes(minutes, web_time::Instant::now(), tps);
         new.retain(|n| channels.contains(&n.channel));
         if new.is_empty() {
             return Some(format!("The score log has no notes from the last {minutes} minutes"));
@@ -194,7 +194,7 @@ impl App {
             let tempo = p.tick_tempo(self.state.tempo().max(1.0));
             let beat = f64::from(p.beat_ticks()) / f64::from(p.ppq.max(1)) * 60.0 / tempo;
             let beats = bars * u32::from(p.bar().0.max(1));
-            self.state.session.rec.count = Some(CountIn { from: std::time::Instant::now(), beat, beats });
+            self.state.session.rec.count = Some(CountIn { from: web_time::Instant::now(), beat, beats });
             self.state.session.rec.shown = beats;
         }
     }
@@ -322,7 +322,7 @@ impl App {
     pub fn record_down_with(&mut self, src: Src, key: u16, velocity: u8, extra: Extra) {
         let target = extra.channel.or_else(|| crate::piano::channel(&self.state));
         if let Some(channel) = target {
-            self.state.session.rec.log.down(src, key, velocity, channel, extra.at.unwrap_or_else(std::time::Instant::now));
+            self.state.session.rec.log.down(src, key, velocity, channel, extra.at.unwrap_or_else(web_time::Instant::now));
         }
         self.start_on_input(Opt::Notes);
         if !self.rec_live(Opt::Notes) {
@@ -334,8 +334,8 @@ impl App {
 
     /// A note went up: written when it was being recorded.
     /// `at`: when it arrived from its device.
-    pub fn record_up_with(&mut self, src: Src, release: Option<u8>, at: Option<std::time::Instant>) {
-        self.state.session.rec.log.up(src, at.unwrap_or_else(std::time::Instant::now));
+    pub fn record_up_with(&mut self, src: Src, release: Option<u8>, at: Option<web_time::Instant>) {
+        self.state.session.rec.log.up(src, at.unwrap_or_else(web_time::Instant::now));
         self.state.session.rec.unit = unit(&self.state);
         self.host(|ses| up_in(ses, src, release, at));
     }
@@ -1033,7 +1033,8 @@ mod tests {
     /// unquantized; a full pattern asks Merge / Replace; one undo step (spec §6).
     #[test]
     fn dumps_the_score_log() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         let mut app = app();
         let now = Instant::now();
         let t0 = now.checked_sub(Duration::from_secs(10)).expect("a clock");

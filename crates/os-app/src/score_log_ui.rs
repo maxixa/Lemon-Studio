@@ -10,7 +10,8 @@ use crate::playlist::{Cmd, PItem};
 use crate::record::RecCmd;
 use crate::step_edit::Src;
 use os_model::Note;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 #[allow(unused_imports)]
 use crate::score_log::*;
 

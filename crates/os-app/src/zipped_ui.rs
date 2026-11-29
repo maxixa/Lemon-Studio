@@ -20,13 +20,20 @@ use crate::zipped::*;
 fn run(app: &mut App, title: &'static str, file: &Path, job: impl FnOnce(&AtomicU64, &AtomicU64) -> Result<Done, String> + Send + 'static) {
     let (tx, rx) = channel();
     let (done, total) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let (d, t) = (done.clone(), total.clone());
-    let spawned = std::thread::Builder::new().name("zipped-project".into()).spawn(move || {
-        let _ = tx.send(job(&d, &t));
-    });
-    if let Err(e) = spawned {
-        app.state.message = Some(format!("{title} failed: {e}"));
-        return;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = tx.send(job(&done, &total));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (d, t) = (done.clone(), total.clone());
+        let spawned = std::thread::Builder::new().name("zipped-project".into()).spawn(move || {
+            let _ = tx.send(job(&d, &t));
+        });
+        if let Err(e) = spawned {
+            app.state.message = Some(format!("{title} failed: {e}"));
+            return;
+        }
     }
     let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     app.state.session.zipping = Some(Zipping { rx, title, name, done, total });
@@ -65,11 +72,11 @@ fn prepare(app: &mut App, zip: &Path) -> Result<(Vec<u8>, Pack), String> {
         |n| format!("{}.{ext}", n.to_string_lossy()),
     );
     let mut pack = Pack { project, ..Default::default() };
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let temp = std::env::temp_dir().join(format!("lemon-zip-{}-{nanos}.{ext}", std::process::id()));
     let saved = app.save_copy_with(temp.clone(), &mut |p| pack.gather(&crate::settings_file::store(), p));
-    let bytes = std::fs::read(&temp);
-    let _ = std::fs::remove_file(&temp);
+    let bytes = os_paths::vfs::read_file(&temp);
+    let _ = os_paths::vfs::remove_file(&temp);
     match saved {
         None => Err("wait until the project has loaded".into()),
         Some(Err(e)) => Err(e),

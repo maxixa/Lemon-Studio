@@ -104,3 +104,24 @@ jobs:
       - name: Test the release scripts
         if: runner.os == 'Linux'
         run: bash tools/package/test.sh
+
+  wasm-web:
+    name: WASM & Mobile Web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check os-web (wasm32)
+        env:
+          OPENSTUDIO_NO_PLUGIN_BUILD: "1"
+        run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p os-web
+      - name: Test os-dsp (WSOLA)
+        run: cargo test --locked -p os-dsp
+      - name: Bindgen & Web E2E Smoke
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/wasm-release/os_web.wasm
+          node web/e2e/smoke.mjs

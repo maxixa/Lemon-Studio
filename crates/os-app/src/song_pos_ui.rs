@@ -6,7 +6,8 @@
 
 #![allow(unused_imports)]
 use std::borrow::Cow;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use os_ui::Rect;
 use crate::app::{App, Drag, State, HINT_RECT};
 #[allow(unused_imports)]

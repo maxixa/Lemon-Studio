@@ -5,7 +5,8 @@
 //! The interface's side of `crate::osc3` (step 9: the session's side stays there).
 
 #![allow(unused_imports)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use os_model::{Channel, ChannelKind, Project};
 use crate::plugins::{Plugins, FX_KEY};
 #[allow(unused_imports)]

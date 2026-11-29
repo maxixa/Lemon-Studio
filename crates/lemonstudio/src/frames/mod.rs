@@ -30,6 +30,11 @@ pub use x11::{
     set_transient, stack, take_exposed, take_lift_input, unpinned, FrameWindow as NativeFrame,
 };
 
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+#[cfg(target_arch = "wasm32")]
+pub use wasm::{default_position, lift_hide, lift_show, pointer, screen_to_main, stack, take_exposed, take_keys, take_lift_input, take_link, FrameWindow as NativeFrame};
+
 #[cfg(target_os = "macos")]
 mod cocoa;
 #[cfg(target_os = "macos")]
@@ -134,6 +139,7 @@ impl Frames for NativeFrames {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Frame for NativeFrame {
     fn detached(&self) -> bool {
         NativeFrame::detached(self)

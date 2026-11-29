@@ -330,7 +330,7 @@ impl FrameWindow {
             // A managed window goes back to the root when the window manager lets it go (it may have put it in a frame
             // of its own): wait for that, or the manager's reparent would undo ours.
             let _ = c.flush();
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             while start.elapsed() < std::time::Duration::from_millis(500) {
                 let parent = c.query_tree(f.win).ok().and_then(|t| t.reply().ok()).map(|t| t.parent);
                 if parent == Some(root) {

@@ -8,6 +8,6 @@ license.workspace = true
 [lib]
 doctest = false
 
-[dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Time stretching and pitch shifting (MIT).
 signalsmith-stretch = "0.1.3"

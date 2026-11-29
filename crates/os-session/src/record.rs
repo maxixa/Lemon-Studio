@@ -117,7 +117,7 @@ pub fn option_hint(o: Opt) -> &'static str {
 /// A recording count-in under way (spec §3): when it started, a beat's length in seconds, its beats.
 #[derive(Debug, Clone, Copy)]
 pub struct CountIn {
-    pub from: std::time::Instant,
+    pub from: web_time::Instant,
     pub beat: f64,
     pub beats: u32,
 }
@@ -155,7 +155,7 @@ pub struct Extra {
     /// ticked (spec: ui/channel-rack.md §18).
     pub group: Option<u8>,
     /// When it arrived from its device: recorded where it was played, not where playback was when it was handled.
-    pub at: Option<std::time::Instant>,
+    pub at: Option<web_time::Instant>,
 }
 
 /// The take being recorded: the channels it recorded, the span from its first start to its last end, and its notes.
@@ -274,7 +274,7 @@ pub fn down_in(s: &mut Session, src: Src, key: u16, velocity: u8, channel: u16, 
 
 /// A note went up: written when it was being recorded.
 /// `at`: when it arrived from its device.
-pub fn up_in(s: &mut Session, src: Src, release: Option<u8>, at: Option<std::time::Instant>) {
+pub fn up_in(s: &mut Session, src: Src, release: Option<u8>, at: Option<web_time::Instant>) {
     let ppq = s.project.ppq;
     let r = &mut s.rec;
     let Some(i) = r.held.iter().position(|h| h.src == src) else { return };

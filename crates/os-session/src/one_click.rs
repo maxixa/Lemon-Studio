@@ -49,7 +49,8 @@ pub fn devices() -> Vec<(String, bool, u16)> {
     #[cfg(not(any(test, feature = "test-util")))]
     {
         use std::sync::Mutex;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use web_time::Instant;
         type Listed = Option<(Instant, Vec<(String, bool, u16)>)>;
         static CACHE: Mutex<Listed> = Mutex::new(None);
         let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());

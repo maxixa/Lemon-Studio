@@ -24,7 +24,8 @@
 
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Once;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// The priority asked for (rtkit allows up to its `MaxRealtimePriority`, 20 by default).
 const PRIORITY: i32 = 20;
@@ -314,7 +315,8 @@ fn install_handler() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use web_time::Instant;
 
     /// Several real-time threads spinning at once, promoted at about the same time (the feeder and the device callback
     /// of a stream, a second stream): each is put back to normal priority, none is killed. Three rounds; rtkit refuses

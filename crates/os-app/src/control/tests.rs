@@ -1279,7 +1279,7 @@ fn preset_loads_are_undo_steps() {
 
     // A preset dropped where a new instance was made loads into it as part of the step that made it.
     let steps = a.state.session.history.at();
-    a.state.session.plugins.preset_waits.push((1, dark.clone(), std::time::Instant::now()));
+    a.state.session.plugins.preset_waits.push((1, dark.clone(), web_time::Instant::now()));
     crate::presets_ui::pending_tick(&mut a);
     assert_eq!((a.state.session.history.at(), knob.lock().unwrap().value), (steps, [0.1, 0.9]));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1576,7 +1576,7 @@ fn a_gesture_is_one_step() {
 fn a_pause_in_the_wheel_starts_a_new_step() {
     let mut a = app();
     let id = crate::knob_id::KnobId::ChanVol(0);
-    let t0 = std::time::Instant::now();
+    let t0 = web_time::Instant::now();
     let steps = a.state.session.history.at();
     let mut notch = |a: &mut App, ms: u64| {
         a.wheel_pause(t0 + std::time::Duration::from_millis(ms));

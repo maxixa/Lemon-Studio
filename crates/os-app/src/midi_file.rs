@@ -678,7 +678,7 @@ impl App {
     /// A MIDI file chosen in the open dialog or dropped on the window: the form, or the import with the last settings
     /// as the MIDI import window setting says (spec §10.5).
     pub fn midi_file_chosen(&mut self, path: PathBuf, piano: bool) {
-        let smf = match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| os_smf::read(&b).map_err(|e| e.to_string())) {
+        let smf = match os_paths::vfs::read_file(&path).map_err(|e| e.to_string()).and_then(|b| os_smf::read(&b).map_err(|e| e.to_string())) {
             Ok(f) => f,
             Err(e) => return self.tell(Kind::Warning, TITLE, spans(&["Could not import ", &file_name(&path), &format!(": {e}.")])),
         };
@@ -715,7 +715,7 @@ impl App {
     /// The save-changes question was answered: the import that waited for it (`Next::ImportMidi`).
     pub fn import_pending(&mut self, path: PathBuf) {
         let Some((p, o)) = PENDING.take().filter(|(p, _)| *p == path) else { return };
-        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| os_smf::read(&b).map_err(|e| e.to_string())) {
+        match os_paths::vfs::read_file(&p).map_err(|e| e.to_string()).and_then(|b| os_smf::read(&b).map_err(|e| e.to_string())) {
             Ok(f) => self.import_into_project(&p, &f, &o),
             Err(e) => self.tell(Kind::Warning, TITLE, spans(&["Could not import ", &file_name(&p), &format!(": {e}.")])),
         }

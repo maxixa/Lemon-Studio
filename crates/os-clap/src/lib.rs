@@ -71,7 +71,7 @@ pub struct Library {
     pub path: PathBuf,
     pub plugins: Vec<Descriptor>,
     /// `None` for a plugin linked into this program ([`Library::from_entry`]).
-    _lib: Option<libloading::Library>,
+    _lib: Option<NativeLib>,
 }
 
 // SAFETY: the entry and factory are immutable tables; CLAP allows calling the factory from any thread.
@@ -91,9 +91,20 @@ fn fixed_str(a: &[c_char]) -> String {
 /// Audio ports read per direction: a multi-output instrument may have a main port and 16 or more extra ones.
 const MAX_PORTS: u32 = 64;
 
+#[cfg(not(target_arch = "wasm32"))]
+type NativeLib = libloading::Library;
+#[cfg(target_arch = "wasm32")]
+type NativeLib = ();
+
 impl Library {
     /// Loads plugin `path`: a `.clap` file, or on macOS a `.clap` bundle (its `init` gets the bundle's path).
     pub fn load(path: &Path) -> Result<Arc<Library>, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            Err("external CLAP loading is not supported on wasm32".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         unsafe {
             let lib = os_host::load_module(&module_file(path))?;
             let entry: *const clap_plugin_entry = *lib.get::<*const clap_plugin_entry>(b"clap_entry\0").map_err(|e| format!("{}: no clap_entry ({e})", path.display()))?;
@@ -110,7 +121,7 @@ impl Library {
         unsafe { Self::open(entry as *const clap_plugin_entry, path, None) }
     }
 
-    unsafe fn open(entry: *const clap_plugin_entry, path: &Path, lib: Option<libloading::Library>) -> Result<Arc<Library>, String> {
+    unsafe fn open(entry: *const clap_plugin_entry, path: &Path, lib: Option<NativeLib>) -> Result<Arc<Library>, String> {
         unsafe {
             if entry.is_null() || !clap_version_is_compatible((*entry).clap_version) {
                 return Err(format!("{}: incompatible CLAP version", path.display()));

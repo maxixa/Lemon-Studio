@@ -19,7 +19,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::{queues, DeviceInfo, Mix, Open, Stream};
 
@@ -180,17 +181,54 @@ fn keep(due: Instant, mut b: Block) {
 }
 
 /// The device's thread: stopped and joined when the stream is dropped.
+#[cfg(target_arch = "wasm32")]
+std::thread_local! {
+    static WASM_MIX: std::cell::RefCell<Option<(u64, super::Mix)>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(target_arch = "wasm32")]
+static WASM_MIX_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn render_block(out: &mut [f32]) -> bool {
+    let frames = out.len() / 2;
+    WASM_MIX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some((_, mix)) = borrow.as_mut() else {
+            out.fill(0.0);
+            return false;
+        };
+        let src = mix.block(frames);
+        if src.len() >= out.len() {
+            out.copy_from_slice(&src[..out.len()]);
+        } else {
+            out.fill(0.0);
+            out[..src.len()].copy_from_slice(src);
+        }
+        true
+    })
+}
+
 pub(super) struct SimOut {
     stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    wasm_id: u64,
 }
 
 impl Drop for SimOut {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        #[cfg(target_arch = "wasm32")]
+        WASM_MIX.with(|slot| {
+            if slot.borrow().as_ref().is_some_and(|(id, _)| *id == self.wasm_id) {
+                *slot.borrow_mut() = None;
+            }
+        });
     }
 }
 
@@ -202,10 +240,13 @@ fn due(t0: Instant, k: u64, c: Config) -> Instant {
 /// Opens the simulated device: its thread starts asking for blocks at once.
 pub(super) fn open(c: Config, xruns: &Arc<std::sync::atomic::AtomicU64>) -> Result<Open, String> {
     let (inbox, outbox, errors) = queues(xruns);
-    let mut mix = Mix::new(inbox.clone(), outbox.clone());
+    let mix = Mix::new(inbox.clone(), outbox.clone());
     let stop = Arc::new(AtomicBool::new(false));
-    let period = Duration::from_nanos(u64::from(c.block) * 1_000_000_000 / u64::from(c.rate));
-    let thread = std::thread::Builder::new()
+    #[cfg(not(target_arch = "wasm32"))]
+    let sim = {
+        let mut mix = mix;
+        let period = Duration::from_nanos(u64::from(c.block) * 1_000_000_000 / u64::from(c.rate));
+        let thread = std::thread::Builder::new()
         .name("lemonstudio-sim-device".into())
         .spawn({
             let (stop, errors) = (stop.clone(), errors.clone());
@@ -248,6 +289,14 @@ pub(super) fn open(c: Config, xruns: &Arc<std::sync::atomic::AtomicU64>) -> Resu
             }
         })
         .map_err(|e| e.to_string())?;
+        SimOut { stop: stop.clone(), thread: Some(thread) }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let sim = {
+        let wasm_id = WASM_MIX_ID.fetch_add(1, Ordering::Relaxed);
+        WASM_MIX.with(|slot| *slot.borrow_mut() = Some((wasm_id, mix)));
+        SimOut { stop, wasm_id }
+    };
     let info = DeviceInfo {
         host: HOST,
         name: format!("Simulated device ({} frames at {} Hz)", c.block, c.rate),
@@ -264,7 +313,6 @@ pub(super) fn open(c: Config, xruns: &Arc<std::sync::atomic::AtomicU64>) -> Resu
         latency: Some(c.block),
         instead: None,
     };
-    let sim = SimOut { stop, thread: Some(thread) };
     Ok(Open { _stream: Stream::Sim(sim), inbox, outbox, info, note: None, failed: errors.failed, fault: errors.fault, input: None, input_failed: false })
 }
 

@@ -18,7 +18,10 @@ editor = ["os-plugkit/gui", "lemon-small-fx/editor"]
 linked = []
 
 [dependencies]
-nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false, features = ["vst3"] }
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false }
 os-engine.workspace = true
 lemon-small-fx = { path = "../lemon-small-fx", default-features = false }
 os-plugkit = { path = "../../crates/os-plugkit", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false, features = ["vst3"] }

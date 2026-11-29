@@ -14,6 +14,7 @@
 //! `OPENSTUDIO_USER_DIR` overrides the folder on every platform. Targets without a file system (the web) have none.
 
 use std::path::PathBuf;
+pub mod vfs;
 
 /// The folder's own name inside the platform's per-user settings folder.
 const APP: &str = "Lemon Studio";
@@ -63,7 +64,12 @@ fn platform_dir() -> Option<PathBuf> {
     var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
 }
 
-#[cfg(not(any(windows, unix)))]
+#[cfg(target_arch = "wasm32")]
+fn platform_dir() -> Option<PathBuf> {
+    Some(PathBuf::from("/user"))
+}
+
+#[cfg(not(any(windows, unix, target_arch = "wasm32")))]
 fn platform_dir() -> Option<PathBuf> {
     None
 }

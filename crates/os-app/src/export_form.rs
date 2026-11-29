@@ -286,12 +286,25 @@ impl App {
         if mp3 {
             o.formats = [false, false, true, false];
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            o.formats[ex::FLAC] = false;
+            o.formats[ex::MP3] = false;
+            if !o.formats[ex::WAV] && !o.formats[ex::OGG] {
+                o.formats[ex::WAV] = true;
+            }
+        }
         let name = s.session.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into_owned());
-        let folder = match crate::settings_file::get("export_folder").map(PathBuf::from).filter(|d| d.is_dir()) {
+        let folder = match crate::settings_file::get("export_folder").map(PathBuf::from).filter(|d| os_paths::vfs::is_dir(d)) {
             // The project's folder first, else the last one used.
-            _ if s.session.path.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.is_dir()) => s.session.path.as_ref().and_then(|p| p.parent()).unwrap().to_path_buf(),
+            _ if s.session.path.as_ref().and_then(|p| p.parent()).is_some_and(|d| os_paths::vfs::is_dir(d)) => s.session.path.as_ref().and_then(|p| p.parent()).unwrap().to_path_buf(),
             Some(d) => d,
-            None => crate::save_form::default_root().unwrap_or_else(std::env::temp_dir),
+            None => {
+                #[cfg(target_arch = "wasm32")]
+                { PathBuf::from("/exports") }
+                #[cfg(not(target_arch = "wasm32"))]
+                { crate::save_form::default_root().unwrap_or_else(std::env::temp_dir) }
+            }
         };
         let device_rate = crate::transport::Transport::device_rate().unwrap_or(44100);
         let tempo = s.session.project.tick_tempo(s.tempo());
@@ -344,6 +357,12 @@ impl App {
             // A format toggles; the last one ticked stays.
             FHit::Tile(t) => {
                 let t = usize::from(t).min(3);
+                #[cfg(target_arch = "wasm32")]
+                if t != ex::WAV && t != ex::OGG {
+                    self.state.message = Some("Only WAV and OGG export are enabled in the web build".into());
+                    self.invalidate();
+                    return None;
+                }
                 if !f.o.formats[t] || f.o.ticked().count() > 1 {
                     f.o.formats[t] = !f.o.formats[t];
                 }
@@ -393,7 +412,7 @@ impl App {
     /// The folder button: a folder picker, starting in the form's folder.
     fn export_folder_pick(&mut self) {
         use crate::filedlg::{FileDlg, Mode};
-        let start = top(self).map(|f| f.folder.clone()).filter(|d| d.is_dir());
+        let start = top(self).map(|f| f.folder.clone()).filter(|d| os_paths::vfs::is_dir(d));
         let dlg = FileDlg::new(Mode::Folder, "Export to", "export", Then::ExportFolder).start(start.as_deref());
         self.file_dialog(dlg);
     }

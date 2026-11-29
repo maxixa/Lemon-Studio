@@ -66,6 +66,10 @@ fn probe() -> &'static Probe {
 type Stamp = (u64, Option<std::time::SystemTime>);
 
 fn stamp(path: &Path) -> Option<Stamp> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(len) = os_paths::vfs::len(path) {
+        return Some((len, None));
+    }
     std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
@@ -102,6 +106,12 @@ pub fn load_shared(path: &Path) -> Result<Arc<Sample>, SampleError> {
 
 /// Decodes a WAV (PCM or Vorbis-in-WAV) / FLAC / Ogg Vorbis / WavPack / MP3 / AIFF / M4A (AAC or ALAC) file.
 pub fn load(path: &Path) -> Result<Sample, SampleError> {
+    #[cfg(target_arch = "wasm32")]
+    let bytes = os_paths::vfs::read(path).or_else(|| std::fs::read(path).ok()).ok_or_else(|| SampleError::Io {
+        path: path.to_owned(),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found in VFS or disk"),
+    })?;
+    #[cfg(not(target_arch = "wasm32"))]
     let bytes = std::fs::read(path).map_err(|source| SampleError::Io { path: path.to_owned(), source })?;
     let decode_err = |message: String| SampleError::Decode { path: path.to_owned(), message };
     if let Some(vw) = vorbis_in_wav(&bytes) {
@@ -165,7 +175,19 @@ pub fn length(path: &Path) -> Option<(u64, u32)> {
 
 /// The length the file's headers give, without decoding it.
 fn header_length(path: &Path) -> Option<(u64, u32)> {
-    let mut file = std::fs::File::open(path).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let bytes = os_paths::vfs::read(path)?;
+        header_length_from(Cursor::new(bytes), path)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = std::fs::File::open(path).ok()?;
+        header_length_from(file, path)
+    }
+}
+
+fn header_length_from<S: symphonia::core::io::MediaSource + 'static>(mut file: S, path: &Path) -> Option<(u64, u32)> {
     // A WavPack file that starts with a block without audio: that block's format is not the stream's.
     let mut head = [0u8; 24];
     if file.read_exact(&mut head).is_ok() && &head[..4] == b"wvpk" && head[20..24] == [0; 4] {
@@ -236,6 +258,10 @@ pub struct WavTags {
 /// The `smpl` and `acid` chunks of the file at `path`. A file that isn't a RIFF WAV, or can't be read, has neither.
 /// Only the chunk headers and those two bodies are read.
 pub fn wav_tags(path: &Path) -> WavTags {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(b) = os_paths::vfs::read(path) {
+        return tags_of(Cursor::new(b)).unwrap_or_default();
+    }
     std::fs::File::open(path).ok().and_then(|f| tags_of(std::io::BufReader::new(f))).unwrap_or_default()
 }
 
@@ -608,7 +634,7 @@ fn root_of(path: &Path) -> Option<PathBuf> {
 /// most `REACH_TIMEOUT`; one that did not answer counts as missing for `UNREACHABLE_FOR`, without waiting again.
 pub fn reachable(path: &Path) -> bool {
     use std::sync::mpsc;
-    use std::time::Instant;
+    use web_time::Instant;
     /// A root's last look: when, and whether it answered (`None`: still looking).
     type Roots = HashMap<PathBuf, (Instant, Option<bool>)>;
     static ROOTS: OnceLock<std::sync::Mutex<Roots>> = OnceLock::new();
@@ -739,6 +765,10 @@ impl SampleLibrary {
         } else {
             Self::local_path(&expand_env(project_path))
         };
+        #[cfg(target_arch = "wasm32")]
+        if os_paths::vfs::exists(&path) {
+            return Some(path);
+        }
         if !reachable(&path) {
             return Some(by_name(&path).unwrap_or(path));
         }

@@ -54,7 +54,7 @@ pub struct List {
     pub open: BTreeMap<u32, f64>,
     /// When `values` were last read from the plugin, and whether they are to be read again (the host set a parameter
     /// whose value it does not know: `ParamUi::reread`).
-    pub read_at: std::time::Instant,
+    pub read_at: web_time::Instant,
     pub reread: bool,
 }
 
@@ -233,7 +233,7 @@ pub fn params_in(ses: &mut crate::session::Session) -> Tick {
         #[cfg(target_os = "linux")]
         let t0 = crate::dropout_log::Hold::start();
         #[cfg(not(target_os = "linux"))]
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let weak = Arc::downgrade(&h.plugin);
         let count = p.param_count();
         let stale = ui.lists.get(&key).is_none_or(|l| l.params.len() != count || !Weak::ptr_eq(&l.plugin, &weak));
@@ -245,7 +245,7 @@ pub fn params_in(ses: &mut crate::session::Session) -> Tick {
                 })
                 .collect();
             let values = read_values(&*p, &params);
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             ui.lists.insert(key, List { plugin: weak, params, seen: look, values, open: BTreeMap::new(), read_at: now, reread: false });
         }
         let events = p.take_param_events();
@@ -291,7 +291,7 @@ pub fn params_in(ses: &mut crate::session::Session) -> Tick {
             let due = l.reread || (events.is_empty() && moved_count && l.read_at.elapsed() >= REREAD_EVERY);
             if !stale && due && l.open.is_empty() {
                 l.values = read_values(&*p, &l.params);
-                (l.read_at, l.reread) = (std::time::Instant::now(), false);
+                (l.read_at, l.reread) = (web_time::Instant::now(), false);
             }
         }
         let sampler = key < crate::plugins::FX_KEY && p.desc().name == crate::plugins::LEMON_SAMPLER;

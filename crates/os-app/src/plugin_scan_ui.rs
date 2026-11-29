@@ -8,7 +8,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use os_host::Format;
 use crate::app::App;
 use crate::plugin_db::{self as db, Cache, Mode, Record, Scanned, Status};

@@ -21,7 +21,8 @@
 //! heard, the largest step between two samples after each Stop against the largest while playing (a click), the
 //! real-time promotions (refused by rtkit, taken back by the safety cap) and the device's opens.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::app::App;
 use crate::device::sim::{self, Recording};
